@@ -1,7 +1,27 @@
 #include "models/mistral5/scoring.h"
 #include <algorithm>
+#include <climits>
 
 namespace ninfer::models::mistral5 {
+
+void validate_scoring_options(const EngineOptions& options) {
+    if (options.purpose != EnginePurpose::CausalScoring)
+        throw std::invalid_argument("Mistral 5: generation is unavailable");
+    if (options.deployment)
+        throw std::invalid_argument("Mistral 5: scoring requires a local device");
+    if (options.max_context < 2 || options.max_context > INT_MAX || options.prefill_chunk > INT_MAX)
+        throw std::invalid_argument("Mistral 5: invalid scoring dimensions");
+    if (options.linear_state_dtype != LinearStateDType::Float32)
+        throw std::invalid_argument("Mistral 5: recurrent state requires FP32");
+    // Sparse MQA owns its packed rows. No generic KV pool participates.
+    if (options.kv_cache != KvCacheStorage::BFloat16 ||
+        options.swa_kv_cache != KvCacheStorage::BFloat16)
+        throw std::invalid_argument("Mistral 5: generic KV overrides do not apply to sparse MQA");
+    if (options.moe.expert_priority || options.moe.cpu_workers)
+        throw std::invalid_argument("Mistral 5: custom MoE placement is unavailable");
+    if (!options.chat_template_path.empty())
+        throw std::invalid_argument("Mistral 5: scoring does not use a chat template");
+}
 
 ScoreLayout plan_score_layout(const TextLoadPlan& load, int context, int chunk) {
     if (context < 2 || context > load.config.max_context || chunk <= 0)

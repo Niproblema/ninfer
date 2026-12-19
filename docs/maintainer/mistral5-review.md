@@ -14,7 +14,7 @@ The real-weight probe is a test executable. Public generation is still pending.
 | `6c7b1c1c`, `2ac94ec5` | Require the supported indexer position setting and FP32 logits. Reject incompatible configurations during parsing. |
 | `0e63ff10`, `f44458e9` | Allow A8 for MXFP8 uses only when dynamic block E4M3 is declared. Python tuple equality accepted JSON integer 1 as true. Require an actual boolean and test malformed declarations. Keep A16 execution pending a controlled quality comparison. |
 | `c5767ee5`, `2ac94ec5` | BF16 vocabulary weights and BF16 inputs produce FP32 scores. Selection and target log probabilities consume those scores directly. The optional CPU probe readout accumulates in FP32. Independent op tests use higher precision. Speculative paths remain outside this milestone. |
-| Architecture discovery | The converter now emits the pair `MistralLarge5ForCausalLM` and `mistral_large5_text`. Previously `model_type` was missing. Use one architecture entry independent of the checkpoint. Reconvert older artifacts. Engine startup gives an explicit unsupported-session error until the model has a session. |
+| Architecture discovery | The converter now emits the pair `MistralLarge5ForCausalLM` and `mistral_large5_text`. Previously `model_type` was missing. Use one architecture entry independent of the checkpoint. Reconvert older artifacts. Engine startup now admits single-device causal scoring on the RTX 5090 build. Generation remains pending. |
 
 Keep ownership with the model for placement, the cache for upload and reader
 lifetimes, and the rank program for execution storage. Prefer extracting shared
@@ -101,9 +101,7 @@ dimensions and total length. Other expert bodies keep their existing overloads.
 The leading banks stay on device. The remaining pairs keep registered host
 storage. This policy reproduces the probe baseline. The plan exposes the
 backing capacities before materialization. `TextShard` owns the backing for
-all borrowed views, and must outlive the schedule. The Engine still needs to
-choose placement within a budget that includes sequence state, workspaces,
-score buffers and expert cache storage.
+all borrowed views, and must outlive the schedule. The scoring memory plan below now chooses placement for the Engine.
 
 The cold test exercises all-host, mixed and all-device banks, invalid counts,
 nonzero row origins, a gap, a partial row and a shape mismatch. It observed
@@ -303,8 +301,7 @@ ordinal and local expert ID. The handover includes the test pairs, ID files,
 experiment code and diagnostic logs. The repository excludes weights and
 temporary experiments.
 
-The next integration work is an Engine startup budget, rank program,
-session ownership and text frontend. Tekken tokenization alone does not
+Generation still needs a rank program, session ownership and text frontend. Tekken tokenization alone does not
 cover the chat template, model settings, reasoning, tool-call grammar, stop
 conditions or protocol tests. Keep all user-facing generation and scoring
 on the public Engine. Further work includes production priority calibration,
@@ -378,3 +375,37 @@ of three columns, busy rejection, a stale commit receipt and failure
 cleanup. The rank program compiles. GPU execution through the Engine
 requires separate validation. The frontend loads embedded Tekken data
 and treats raw text literally. Chat inputs remain unsupported.
+
+## Public Engine scoring checkpoint
+
+The RTX 5090 build now dispatches the registered architecture through
+`EnginePurpose::CausalScoring`. Startup reads the embedded Tekken resource,
+takes memory snapshots before planning, after materialization and after
+program initialization, and publishes one context pool. It preserves the
+materializer's startup progress callbacks. A single rank owns one device,
+shard, program and sequence. A scoring job uses N−1 hidden columns for N
+IDs. The final target never enters recurrent state. Only the requested
+suffix reaches the FP32 vocabulary projection.
+
+Scoring uses FP32 recurrent state, native MXFP4 experts and packed sparse
+MQA rows with FP32 scales. The generic KV setting stays at its default
+and the session advertises zero generic KV pools. The default BF16 option
+therefore cannot be used to infer sparse storage. Custom KV formats, CPU
+workers, expert priority overrides, distributed deployment, chat templates
+and generation are rejected. The planner uses whole resident banks and a
+miss window for the remaining banks. Integrating fixed expert priorities
+into Engine placement remains open.
+
+The optional `ninfer_mistral5_engine_test` includes only the public Engine
+header and standard library headers. It checks literal tokenization,
+invalid inputs, five jobs spanning 16 targets, chunk-boundary and late
+suffix scoring, state release and final counters. Scores are printed for
+diagnosis. The independent mathematical references remain in the op tests.
+See [the branch handover](mistral5-handoff.md) for reproduction commands.
+
+The RTX 5090 Release build linked the public Engine test. The state,
+scripted session and cold binding tests passed with the converted artifact
+where required. The binding test also checked rejection of unsupported
+startup options. The build directory recovered a truncated Ninja dependency
+log after overlapping invocations. The subsequent serial invocation rebuilt
+the affected Engine objects and linked successfully.

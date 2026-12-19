@@ -192,6 +192,9 @@ public:
                      std::unique_ptr<runtime::EngineCore<Glm>>,
                      std::unique_ptr<runtime::CausalScoreCore<Glm>>,
                      std::unique_ptr<runtime::EngineCore<Inkling>>,
+#if NINFER_TARGET_RTX5090
+                     std::unique_ptr<runtime::CausalScoreCore<runtime::InferenceInstance<models::mistral5::RuntimeTypes>>>,
+#endif
                      std::unique_ptr<runtime::CausalScoreCore<Inkling>>>;
 
     explicit Impl(EngineOptions engine_options)
@@ -214,6 +217,8 @@ public:
                     StartupPhaseScope phase(options.startup_observer, StartupPhase::EngineFinalize);
                     core = std::make_unique<runtime::CausalScoreCore<Instance>>(*instance);
                     phase.complete();
+                } else if constexpr (!requires { typename Instance::ModelContract::OutputSession; }) {
+                    throw std::logic_error("Model startup selected a scoring-only session for generation");
                 } else {
                     auto generation = std::make_unique<runtime::EngineCore<Instance>>(
                         *instance, options, std::move(constructed.context_cost));

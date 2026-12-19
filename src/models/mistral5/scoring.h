@@ -3,6 +3,7 @@
 #include "models/mistral5/load.h"
 #include "models/mistral5/experts.h"
 #include "ninfer/observability/resources.h"
+#include "ninfer/types.h"
 
 namespace ninfer::models::mistral5 {
 
@@ -22,6 +23,7 @@ struct ScoreStartup {
     ScoreLayout execution;
 };
 
+void validate_scoring_options(const EngineOptions&);
 [[nodiscard]] ScoreLayout plan_score_layout(const TextLoadPlan&, int context, int chunk);
 [[nodiscard]] ScoreStartup plan_scoring(const artifact::Reader&, Device, int context, int chunk,
                                         std::size_t device_bytes, std::size_t host_bytes);

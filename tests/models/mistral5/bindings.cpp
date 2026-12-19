@@ -21,6 +21,27 @@ void reject(F body) {
 // Optional cold validation of a converted artifact, without allocating weight storage.
 int main(int argc, char** argv) {
     if (argc != 2) return 77;
+    EngineOptions options;
+    options.purpose = EnginePurpose::CausalScoring;
+    validate_scoring_options(options);
+    const auto unsupported = [&](auto change) {
+        auto invalid = options;
+        change(invalid);
+        try {
+            validate_scoring_options(invalid);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        throw std::runtime_error("Mistral 5: unsupported scoring option accepted");
+    };
+    unsupported([](auto& o) { o.purpose = EnginePurpose::Generation; });
+    unsupported([](auto& o) { o.max_context = 1; });
+    unsupported([](auto& o) { o.prefill_chunk = UINT32_MAX; });
+    unsupported([](auto& o) { o.linear_state_dtype = LinearStateDType::BFloat16; });
+    unsupported([](auto& o) { o.kv_cache = KvCacheStorage::Int8Group64; });
+    unsupported([](auto& o) { o.moe.cpu_workers = 4; });
+    unsupported([](auto& o) { o.chat_template_path = "unsupported"; });
+    unsupported([](auto& o) { o.deployment.emplace(); });
     artifact::Reader reader(argv[1]);
     const auto& d     = reader.directory();
     const auto device = Device::cuda(0);

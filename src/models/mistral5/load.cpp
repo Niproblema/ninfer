@@ -57,11 +57,12 @@ void place_text_banks(TextLoadPlan& plan, int resident_banks) {
           std::move(plan.storage.resources));
 }
 
-TextShard load_text(TextLoadPlan&& plan, CudaExecutionView transfer) {
+TextShard load_text(TextLoadPlan&& plan, CudaExecutionView transfer,
+                    const StartupObserver* observer) {
     if (!plan.storage.source || plan.storage.device != transfer.device())
         throw std::invalid_argument("Mistral 5: invalid text transfer device or source");
     const auto& reader = *plan.storage.source;
-    auto backing       = artifact::materialize(reader, std::move(plan.storage), transfer);
+    auto backing       = artifact::materialize(reader, std::move(plan.storage), transfer, observer);
     const auto bound   = resolve_weights(std::move(plan.parameters), backing, plan.devices);
     auto weights       = resolve_text(plan.ids, bound);
     auto banks         = moe::bind_banks(plan.banks, backing, plan.bank_devices);

@@ -6,6 +6,9 @@
 #include "models/glm5next/startup.h"
 #include "models/inkling2/startup.h"
 #include "runtime/engine/prepared_startup.inl"
+#if NINFER_TARGET_RTX5090
+#    include "runtime/engine/mistral5_startup.inl"
+#endif
 #if NINFER_ENABLE_DISTRIBUTED
 #    include "runtime/engine/distributed_startup.inl"
 #    include "models/qwen4/parallel/startup.h"
@@ -130,7 +133,11 @@ ConstructedModel construct_model(EngineOptions& options) {
     }
     switch (architecture) {
     case models::Architecture::MistralLarge5:
-        throw std::invalid_argument("MistralLarge5 Engine sessions are not available");
+#if NINFER_TARGET_RTX5090
+        return detail::build_mistral5(reader, options, start);
+#else
+        throw std::invalid_argument("MistralLarge5 requires an RTX 5090 build");
+#endif
     case models::Architecture::Glm5Next: {
 #if NINFER_ENABLE_DISTRIBUTED
         if (options.deployment && options.deployment->ranks.size() > 1) {
