@@ -384,74 +384,90 @@ void MoeOperands::experts(const CudaSwiGLUExperts& w, const RoutedSwiGLUProfile&
             }
             return;
         }
-        const auto bytes        = matrix_bytes(type, layout, n, k);
-        const bool divisor_bank = type == QType::NVFP4 && p.ffn.hidden == 2048;
-        const bool mapped       = divisor_bank || type == QType::MXFP8;
-        const auto count = mapped && !view.offsets ? view.physical_count : std::uint32_t(p.experts);
-        if (mapped) {
-            const auto physical_layout =
-                divisor_bank && view.layout == QuantLayout::BatchedBlockScaleK16M128x4
-                    ? QuantLayout::BlockScaleK16M128x4
-                    : view.layout;
-            require(view.format == type && physical_layout == layout && count &&
-                        count <= std::uint32_t(p.experts) &&
-                        !(view.offsets && view.expert_indices) &&
-                        (view.expert_indices || count == std::uint32_t(p.experts)),
-                    "MoE: invalid block-scaled bank representation or addressing");
-            if (view.expert_indices) {
-                require(operand::aligned(view.expert_indices, 4), "MoE: invalid expert index map");
-                read(view.expert_indices, std::size_t(p.experts) * 4);
-            }
-        }
-        if (type == QType::NVFP4) {
-            require(operand::aligned(view.matrix_scales, alignof(float)) &&
-                        view.matrix_scale_stride <=
-                            (SIZE_MAX / sizeof(float) - 1) / std::max(1U, count - 1),
-                    "MoE: invalid NVFP4 matrix divisors");
-            read(view.matrix_scales, ((count - 1) * view.matrix_scale_stride + 1) * sizeof(float));
-        } else {
-            require(!view.matrix_scales && view.matrix_scale_stride == 0,
-                    "MoE: this weight format has no matrix divisors");
-        }
-        if (view.offsets) {
-            require(operand::aligned(view.offsets, 8), "MoE: unaligned expert offsets");
-            read(view.offsets, std::size_t(p.experts) * 8);
-            operand::device(view.indexed_storage.device, device_, op_, "indexed expert storage");
-            require(view.indexed_storage.data && view.indexed_storage.bytes,
-                    "MoE: missing indexed expert storage");
-            read(view.indexed_storage.data, view.indexed_storage.bytes);
-        }
-        const auto plane = [&](const std::byte* base, std::size_t size, std::uint64_t stride,
-                               std::size_t alignment = 16) {
-            if (!size) {
-                require(!base && !stride, "MoE: unexpected encoded plane");
-                return;
-            }
-            require(operand::aligned(base, alignment), "MoE: missing or unaligned encoded plane");
-            if (view.offsets) {
-                const auto begin   = reinterpret_cast<std::uintptr_t>(view.indexed_storage.data);
-                const auto address = reinterpret_cast<std::uintptr_t>(base);
-                require(address >= begin && address - begin <= view.indexed_storage.bytes &&
-                            size <= view.indexed_storage.bytes - (address - begin),
-                        "MoE: indexed plane lies outside its storage");
-            } else {
-                require(stride >= size && stride % alignment == 0 &&
-                            stride <= (SIZE_MAX - size) / std::max(1U, count - 1),
-                        "MoE: invalid expert stride");
-                read(base, (count - 1) * stride + size);
-            }
-        };
-        plane(view.codes, bytes.codes, view.code_stride);
-        plane(view.high, bytes.high, view.high_stride);
-        plane(view.scales, bytes.scales, view.scale_stride,
-              type == QType::FP8_E4M3FN_BLOCK128X128_BF16 ||
-                      type == QType::FP8_E4M3FN_BLOCK64X64_BF16
-                  ? 2
-                  : 16);
+        expert_planes(view, type, layout, n, k, p.experts,
+                      type == QType::NVFP4 && p.ffn.hidden == 2048);
     };
     matrix(w.bank.gate_up, p.ffn.gate_up_type, p.ffn.gate_up_layout, 2 * p.ffn.intermediate,
            p.ffn.hidden);
     matrix(w.bank.down, p.ffn.down_type, p.ffn.down_layout, p.ffn.hidden, p.ffn.intermediate);
+}
+
+void MoeOperands::relu2_experts(const ExpertBankDeviceView& bank, const RoutedRelu2Profile& p) {
+    operand::device(bank.device, device_, op_, "expert bank");
+    require(bank.count == std::uint32_t(p.experts) &&
+                bool(bank.gate_up.offsets) == bool(bank.down.offsets),
+            "routed_relu2: expert count or addressing differs");
+    expert_planes(bank.gate_up, QType::MXFP4, QuantLayout::RowGroupScale, p.intermediate,
+                  p.hidden, p.experts, false);
+    expert_planes(bank.down, QType::MXFP4, QuantLayout::RowGroupScale, p.hidden,
+                  p.intermediate, p.experts, false);
+}
+
+void MoeOperands::expert_planes(const ExpertMatrixDeviceView& view, QType type, QuantLayout layout,
+                                int n, int k, int experts, bool divisor_bank) {
+    const auto bytes        = matrix_bytes(type, layout, n, k);
+    const bool mapped       = divisor_bank || type == QType::MXFP8 || type == QType::MXFP4;
+    const auto count = mapped && !view.offsets ? view.physical_count : std::uint32_t(experts);
+    if (mapped) {
+        const auto physical_layout =
+            divisor_bank && view.layout == QuantLayout::BatchedBlockScaleK16M128x4
+                ? QuantLayout::BlockScaleK16M128x4
+                : view.layout;
+        require(view.format == type && physical_layout == layout && count &&
+                    count <= std::uint32_t(experts) &&
+                    !(view.offsets && view.expert_indices) &&
+                    (view.expert_indices || count == std::uint32_t(experts)),
+                "MoE: invalid block-scaled bank representation or addressing");
+        if (view.expert_indices) {
+            require(operand::aligned(view.expert_indices, 4), "MoE: invalid expert index map");
+            read(view.expert_indices, std::size_t(experts) * 4);
+        }
+    }
+    if (type == QType::NVFP4) {
+        require(operand::aligned(view.matrix_scales, alignof(float)) &&
+                    view.matrix_scale_stride <=
+                        (SIZE_MAX / sizeof(float) - 1) / std::max(1U, count - 1),
+                "MoE: invalid NVFP4 matrix divisors");
+        read(view.matrix_scales, ((count - 1) * view.matrix_scale_stride + 1) * sizeof(float));
+    } else {
+        require(!view.matrix_scales && view.matrix_scale_stride == 0,
+                "MoE: this weight format has no matrix divisors");
+    }
+    if (view.offsets) {
+        require(operand::aligned(view.offsets, 8), "MoE: unaligned expert offsets");
+        read(view.offsets, std::size_t(experts) * 8);
+        operand::device(view.indexed_storage.device, device_, op_, "indexed expert storage");
+        require(view.indexed_storage.data && view.indexed_storage.bytes,
+                "MoE: missing indexed expert storage");
+        read(view.indexed_storage.data, view.indexed_storage.bytes);
+    }
+    const auto plane = [&](const std::byte* base, std::size_t size, std::uint64_t stride,
+                           std::size_t alignment = 16) {
+        if (!size) {
+            require(!base && !stride, "MoE: unexpected encoded plane");
+            return;
+        }
+        require(operand::aligned(base, alignment), "MoE: missing or unaligned encoded plane");
+        if (view.offsets) {
+            const auto begin   = reinterpret_cast<std::uintptr_t>(view.indexed_storage.data);
+            const auto address = reinterpret_cast<std::uintptr_t>(base);
+            require(address >= begin && address - begin <= view.indexed_storage.bytes &&
+                        size <= view.indexed_storage.bytes - (address - begin),
+                    "MoE: indexed plane lies outside its storage");
+        } else {
+            require(stride >= size && stride % alignment == 0 &&
+                        stride <= (SIZE_MAX - size) / std::max(1U, count - 1),
+                    "MoE: invalid expert stride");
+            read(base, (count - 1) * stride + size);
+        }
+    };
+    plane(view.codes, bytes.codes, view.code_stride);
+    plane(view.high, bytes.high, view.high_stride);
+    plane(view.scales, bytes.scales, view.scale_stride,
+          type == QType::FP8_E4M3FN_BLOCK128X128_BF16 ||
+                  type == QType::FP8_E4M3FN_BLOCK64X64_BF16
+              ? 2
+              : 16);
 }
 
 void MoeOperands::matrix(const Weight& w, int rows, int columns, QType type) {

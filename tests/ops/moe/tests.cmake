@@ -100,3 +100,14 @@ if(NINFER_TARGET STREQUAL "dgx_spark")
             "${CMAKE_CURRENT_LIST_DIR}/clamped_ep_fixture.cpp"
     LIBRARIES ninfer_ops ninfer_linear_test_support)
 endif()
+
+# Keep CPU planning and device execution results distinct on development hosts.
+add_executable(ninfer_routed_relu2_test "${CMAKE_CURRENT_LIST_DIR}/test_routed_relu2.cpp")
+ninfer_test_includes(ninfer_routed_relu2_test)
+ninfer_op_oracle_options(ninfer_routed_relu2_test)
+target_link_libraries(ninfer_routed_relu2_test PRIVATE
+  ninfer_moe_primitives ninfer_core ninfer_op_test_support)
+foreach(case IN ITEMS planning resident-decode indexed-graph)
+  add_test(NAME ninfer_routed_relu2_${case} COMMAND ninfer_routed_relu2_test --case mxfp4/${case})
+  ninfer_set_op_test_properties(ninfer_routed_relu2_${case} 1 "")
+endforeach()

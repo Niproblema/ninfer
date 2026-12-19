@@ -102,6 +102,22 @@ struct ExpertRoutes {
     Tensor coefficients; // Contiguous FP32 [K,T]; consumed without renormalization.
 };
 
+struct RoutedRelu2Profile {
+    std::int32_t hidden, intermediate, experts, top_k;
+    float clamp_scale;
+};
+
+// For each BF16 x[H,T], write FP32 y[H,T] = sum_r coefficient[r] * W2[r] *
+// relu(c*tanh(W1[r]*x/c))^2, c=clamp_scale. FP32 contractions and activation.
+// MXFP4 K32 bank.gate_up is the single W1[I,H], bank.down is W2[H,I].
+// Route IDs are logical, -1 disables a route. Missing cache slots contribute zero
+// for partial execution. The caller retains all selected slots through completion.
+// Contiguous 16-byte aligned operands, output and scratch disjoint from all reads.
+[[nodiscard]] std::size_t routed_relu2_workspace_capacity_bytes(const RoutedRelu2Profile&,
+                                                               int min_tokens, int max_tokens);
+void routed_relu2(const Tensor& x, const RoutedRelu2Profile&, const ExpertBankDeviceView&,
+                  const ExpertRoutes&, Tensor& y, MemoryArena&, CudaExecutionView);
+
 // Valid token prefixes in flattened [W,P] order. Empty lengths means all T tokens are live.
 // Otherwise valid_columns is contiguous Device I32[P], T=P*tokens_per_row, W>0 and
 // 0<=valid_columns[p]<=W. Inactive tokens publish IDs=-1 and coefficients=0 (including shared

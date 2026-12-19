@@ -28,6 +28,7 @@ public:
     void coefficient(const Tensor& value, int tokens, bool writing);
     void subset(ExpertSubset subset, int experts);
     void experts(const CudaSwiGLUExperts& weights, const RoutedSwiGLUProfile& profile);
+    void relu2_experts(const ExpertBankDeviceView&, const RoutedRelu2Profile&);
     void shared(const SwiGLUWeights& weights, const SwiGLUProfile& profile);
     void unscaled_shared(const SwiGLUWeights& weights, const SwiGLUProfile& profile);
     void workspace(ConstMemorySpan scratch);
@@ -36,6 +37,8 @@ public:
 private:
     void read(const void* pointer, std::size_t bytes);
     void write(const Tensor& tensor);
+    void expert_planes(const ExpertMatrixDeviceView&, QType, QuantLayout, int rows, int columns,
+                       int experts, bool divisor_bank);
     void matrix(const Weight& weight, int rows, int columns, QType type);
     const char* op_;
     Device device_;

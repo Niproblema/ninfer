@@ -1,6 +1,9 @@
-target_sources(ninfer_ops PRIVATE
+target_sources(ninfer_moe_primitives PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/weights.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/routed_relu2.cu"
   "${CMAKE_CURRENT_LIST_DIR}/operands.cpp"
+)
+target_sources(ninfer_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/kernels/cuda/block_scaled/launch.cu"
   "${CMAKE_CURRENT_LIST_DIR}/kernels/cuda/block_scaled/shared.cu"
   "${CMAKE_CURRENT_LIST_DIR}/kernels/cuda/groupwise_int/grouped_swiglu.cu"
