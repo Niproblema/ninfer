@@ -1,4 +1,4 @@
-#include "models/mistral5/load.h"
+#include "models/mistral5/scoring.h"
 #include <iostream>
 
 using namespace ninfer;
@@ -46,6 +46,37 @@ int main(int argc, char** argv) {
             return 1;
         } catch (const std::invalid_argument&) {}
     }
+    const auto streamed = plan_score_layout(plan, 8192, 64);
+    require(streamed.chunk == 64 && streamed.state.capacity == 8191 &&
+            streamed.memory.workspace_device_bytes >=
+                std::size_t(streamed.head_columns) * 1048576 &&
+            streamed.head_columns > 0 && streamed.head_columns <= streamed.chunk);
+    require(streamed.memory.expert_device_bytes > streamed.experts.cache.config.capacity_bytes &&
+            streamed.memory.expert_pinned_bytes > streamed.experts.route_bytes);
+    const auto small = plan_score_layout(plan, 2, 128);
+    require(small.chunk == 1 && small.head_columns == 1 && small.ids.shape[0] == 2);
+    const auto mixed    = plan_score_layout(plan_text_load(reader, device, 1), 8192, 64);
+    const auto selected = plan_scoring(reader, device, 8192, 64, mixed.memory.device_bytes(),
+                                       mixed.memory.host_bytes());
+    require(selected.load.specs[0].resident && !selected.load.specs[1].resident);
+    const auto all = plan_scoring(reader, device, 8192, 64, SIZE_MAX, SIZE_MAX);
+    require(all.load.specs.back().resident && all.execution.memory.expert_device_bytes == 0 &&
+            all.execution.memory.expert_pinned_bytes == 0);
+    for (const auto [gpu, host] :
+         {std::pair{streamed.memory.device_bytes() - 1, SIZE_MAX},
+          std::pair{mixed.memory.device_bytes(), mixed.memory.host_bytes() - 1}}) {
+        try {
+            (void)plan_scoring(reader, device, 8192, 64, gpu, host);
+            return 1;
+        } catch (const std::invalid_argument&) {}
+    }
+    const auto typical = plan_scoring(reader, device, 8192, 1024, 30ULL << 30, 48ULL << 30);
+    std::cout << "8192 context, 1024 chunk, 30 GiB device offer: "
+              << std::count_if(typical.load.specs.begin(), typical.load.specs.end(),
+                               [](const auto& bank) { return bank.resident; })
+              << " resident, " << typical.execution.memory.device_bytes() << " device bytes, "
+              << typical.execution.memory.host_bytes() << " host bytes, "
+              << typical.execution.head_columns << " head columns\n";
     // Slice two complete experts out of the parent, preserving distinct matrix strides.
     auto slice = [&](models::WeightId id) {
         auto ref          = plan.parameters.at(id.index).reference;

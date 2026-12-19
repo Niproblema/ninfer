@@ -3,6 +3,36 @@
 
 namespace ninfer::models::mistral5 {
 
+namespace {
+void place(TextLoadPlan& plan, const artifact::Reader& reader, Device device, int resident_banks,
+           artifact::PreparedResources resources) {
+    if (resident_banks < 0 || std::size_t(resident_banks) > plan.ids.banks.size())
+        throw std::invalid_argument("Mistral 5: resident bank count outside model");
+    plan.devices.assign(plan.parameters.size(), device);
+    plan.bank_devices.clear();
+    plan.specs.clear();
+    for (std::size_t i = 0; i < plan.banks.size(); ++i) {
+        const auto [first, second] = plan.ids.banks[i];
+        const auto& bank           = plan.banks[i];
+        const bool resident        = i < std::size_t(resident_banks);
+        const auto target          = resident ? device : Device::cpu();
+        plan.devices[first.index] = plan.devices[second.index] = target;
+        plan.bank_devices.push_back(target);
+        plan.specs.push_back({bank.gate_up.layout, bank.down.layout, resident});
+    }
+    std::vector<artifact::PlacementRequest> requests;
+    for (std::size_t i = 0; i < plan.parameters.size(); ++i) {
+        const auto target = plan.devices[i];
+        const auto access = target == Device::cpu() ? artifact::HostAccess::CudaTransfer
+                                                    : artifact::HostAccess::CpuOnly;
+        for (const auto& part : plan.parameters[i].reference.binding.parts)
+            requests.push_back({part.object, target, access});
+    }
+    plan.storage = artifact::plan_materialization(reader, requests, std::move(resources));
+}
+
+} // namespace
+
 TextLoadPlan plan_text_load(const artifact::Reader& reader, Device device, int resident_banks) {
     if (device.type() != DeviceType::CUDA)
         throw std::invalid_argument("Mistral 5: text weights require a CUDA device");
@@ -13,29 +43,18 @@ TextLoadPlan plan_text_load(const artifact::Reader& reader, Device device, int r
     artifact::Binder binder(reader);
     Bindings b(binder);
     plan.ids = bind_text(b, plan.config);
-    if (resident_banks < 0 || std::size_t(resident_banks) > plan.ids.banks.size())
-        throw std::invalid_argument("Mistral 5: resident bank count outside model");
-    plan.devices.assign(b.weights.size(), device);
-    for (const auto& [first, second] : plan.ids.banks) {
-        const auto& bank = plan.banks.emplace_back(
+    for (const auto& [first, second] : plan.ids.banks)
+        plan.banks.push_back(
             moe::describe_bank(reader, b.at(first).reference, b.at(second).reference));
-        const bool resident       = plan.bank_devices.size() < std::size_t(resident_banks);
-        const auto target         = resident ? device : Device::cpu();
-        plan.devices[first.index] = plan.devices[second.index] = target;
-        plan.bank_devices.push_back(target);
-        plan.specs.push_back({bank.gate_up.layout, bank.down.layout, resident});
-    }
-    std::vector<artifact::PlacementRequest> requests;
-    for (std::size_t i = 0; i < b.weights.size(); ++i) {
-        const auto target = plan.devices[i];
-        const auto access = target == Device::cpu() ? artifact::HostAccess::CudaTransfer
-                                                    : artifact::HostAccess::CpuOnly;
-        for (const auto& part : b.weights[i].reference.binding.parts)
-            requests.push_back({part.object, target, access});
-    }
     plan.parameters = std::move(b.weights);
-    plan.storage    = artifact::plan_materialization(reader, requests, std::move(binder).finish());
+    place(plan, reader, device, resident_banks, std::move(binder).finish());
     return plan;
+}
+
+void place_text_banks(TextLoadPlan& plan, int resident_banks) {
+    if (!plan.storage.source) throw std::invalid_argument("Mistral 5: missing text reader");
+    place(plan, *plan.storage.source, plan.storage.device, resident_banks,
+          std::move(plan.storage.resources));
 }
 
 TextShard load_text(TextLoadPlan&& plan, CudaExecutionView transfer) {

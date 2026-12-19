@@ -29,5 +29,6 @@ struct TextShard {
 };
 
 [[nodiscard]] TextLoadPlan plan_text_load(const artifact::Reader&, Device, int resident_banks);
+void place_text_banks(TextLoadPlan&, int resident_banks);
 [[nodiscard]] TextShard load_text(TextLoadPlan&&, CudaExecutionView transfer);
 } // namespace ninfer::models::mistral5

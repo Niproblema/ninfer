@@ -336,3 +336,26 @@ counts with no skipped cases. These counts include host planning checks.
 The A8 comparison was rebuilt and repeated at this revision. Both runs
 gave the same reported per-passage NLL to seven decimal places. The
 session-level and throughput questions above remain open.
+
+## Causal scoring memory plan
+
+This branch-only record is for peer review. Exclude it from the eventual
+main-branch integration. The following entries extend the original checkpoint.
+
+The scorer processes N−1 inputs for N IDs. Its frame retains a following
+target ID across every chunk boundary. Text and vocabulary execution share
+scratch in stream order. The FP32 head projects as many whole columns as
+fit in that arena, with a minimum allocation of one column (1 MiB). This
+bounds score storage independently of the prompt length.
+
+`plan_scoring` compares full placement plans in descending order of resident
+bank count. It charges aligned weight parents, the sequence state, frame,
+workspace, expert payload and index planes, pinned route and index buffers
+and pinned ingress and egress. Registered weight bytes are part of host
+storage. The caller supplies allowances after headroom. The cold test
+exercises exact fits, one-byte shortfalls, full residency and a one-column
+request without reading tensor payloads. On the converted artifact a 30 GiB
+device and 48 GiB host offer, 8,192-token context and 1,024-token chunk
+selected 12 banks, 236 head columns, 31,374,448,128 device bytes and
+27,380,666,372 host bytes. These are planned buffers, excluding driver
+overhead, tokenizer objects and transient loading allocations.

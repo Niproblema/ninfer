@@ -8,7 +8,7 @@ ninfer_add_test(ninfer_mistral5_state_test
 
 add_executable(ninfer_mistral5_bindings_test "${CMAKE_CURRENT_LIST_DIR}/bindings.cpp")
 ninfer_test_includes(ninfer_mistral5_bindings_test)
-target_link_libraries(ninfer_mistral5_bindings_test PRIVATE ninfer_model_loading)
+target_link_libraries(ninfer_mistral5_bindings_test PRIVATE ninfer_model_execution)
 
 ninfer_add_op_test(ninfer_mistral5_attention_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/attention.cpp"
