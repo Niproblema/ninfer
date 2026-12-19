@@ -1,4 +1,4 @@
-#include "ops/common/cuda/reduce.cuh"
+#include "ops/moe/topk_sigmoid_route/finish.cuh"
 #include "ops/linear/kernels/bf16/bf16_template_launch.cuh"
 #include "ops/moe/topk_sigmoid_route/dispatch.h"
 
@@ -12,73 +12,7 @@ namespace cg = cooperative_groups;
 
 constexpr int H = 2304, E = 128, K = 8;
 
-struct RouteOutput {
-    const float* bias;
-    int* ids;
-    float* coefficients;
-    int tokens;
-    float scale, epsilon;
-    moe_cuda::TokenValidity validity;
-};
-
-template <class LoadLogit>
-__device__ __forceinline__ void finish_route(RouteOutput out, int token, LoadLogit load_logit) {
-    constexpr unsigned warp_mask = 0xffffffff;
-    const int lane               = threadIdx.x & 31;
-    const auto offset            = std::int64_t(token) * K;
-    if (!out.validity.contains(token)) {
-        if (lane < K) {
-            out.ids[offset + lane]          = -1;
-            out.coefficients[offset + lane] = 0.0f;
-        }
-        return;
-    }
-
-    unsigned keys[E / 32];
-    float probabilities[E / 32];
-#pragma unroll
-    for (int j = 0; j < E / 32; ++j) {
-        const int expert    = j * 32 + lane;
-        const float logit   = load_logit(expert);
-        const float exp_abs = expf(-fabsf(logit));
-        probabilities[j]    = (logit < 0.0f ? exp_abs : 1.0f) / (1.0f + exp_abs);
-        keys[j]             = common::ordered_score_bits(probabilities[j] + out.bias[expert]);
-    }
-
-    float numerator = 0.0f, denominator = out.epsilon;
-    int chosen = -1;
-#pragma unroll
-    for (int k = 0; k < K; ++k) {
-        unsigned local_key      = keys[0];
-        int slot                = 0;
-        float local_probability = probabilities[0];
-#pragma unroll
-        for (int j = 1; j < E / 32; ++j) {
-            const bool better = keys[j] > local_key;
-            local_key         = max(local_key, keys[j]);
-            if (better) {
-                slot              = j;
-                local_probability = probabilities[j];
-            }
-        }
-        const unsigned key = __reduce_max_sync(warp_mask, local_key);
-        const int selected =
-            __reduce_min_sync(warp_mask, local_key == key ? slot * 32 + lane : INT_MAX);
-        const float probability = __shfl_sync(warp_mask, local_probability, selected & 31);
-        denominator += probability;
-        if (lane == k) {
-            chosen    = selected;
-            numerator = probability;
-        }
-#pragma unroll
-        for (int j = 0; j < E / 32; ++j)
-            if (selected == j * 32 + lane) keys[j] = 0;
-    }
-    if (lane < K) {
-        out.ids[offset + lane]          = chosen;
-        out.coefficients[offset + lane] = (numerator / denominator) * out.scale;
-    }
-}
+using moe_cuda::RouteOutput;
 
 // CTAs in the cluster publish expert tiles and, for split-K, disjoint K
 // contributions. The routing warp sums the partial logits before the sigmoid.
@@ -92,7 +26,7 @@ __device__ __forceinline__ void finish_cluster(RouteOutput out, const float* log
     const int stride = ClusterBlocks * (blockDim.x / 32);
     for (int col = cluster.block_rank() + warp * ClusterBlocks; col < TileTokens; col += stride) {
         if (col < out.tokens - first)
-            finish_route(out, first + col, [&](int expert) {
+            moe_cuda::finish_route<E, K>(out, first + col, [&](int expert) {
                 const int expert_block = expert / Rows;
                 const int index        = col * Rows + expert % Rows;
                 float sum              = cluster.map_shared_rank(logits, expert_block)[index];
@@ -192,7 +126,7 @@ __global__ __launch_bounds__(Warps * 32) void route_logits(const float* logits, 
     const int token = blockIdx.x * Warps + threadIdx.x / 32;
     if (token < out.tokens) {
         const auto* column = logits + std::int64_t(token) * E;
-        finish_route(out, token, [&](int expert) {
+        moe_cuda::finish_route<E, K>(out, token, [&](int expert) {
             float sum = column[expert];
 #pragma unroll
             for (int split = 1; split < Splits; ++split)

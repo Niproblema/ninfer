@@ -20,6 +20,8 @@ class MoeOperands {
 public:
     MoeOperands(const char* operation, CudaExecutionView execution);
     int input(const Tensor& x, int hidden);
+    void matrix(const Weight& weight, int rows, int columns, QType type);
+    void input_tensor(const Tensor&, DType, std::initializer_list<int>, const char* name);
     void validity(const MoeTokenValidity&, int tokens);
     void output(const Tensor& y, int hidden, int tokens, MoeEpilogue epilogue);
     void control(const Weight& control, const RouteProfile& profile);
@@ -39,7 +41,6 @@ private:
     void write(const Tensor& tensor);
     void expert_planes(const ExpertMatrixDeviceView&, QType, QuantLayout, int rows, int columns,
                        int experts, bool divisor_bank);
-    void matrix(const Weight& weight, int rows, int columns, QType type);
     const char* op_;
     Device device_;
     std::array<common::operand::Range, 32> reads_{};

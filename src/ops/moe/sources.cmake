@@ -1,4 +1,5 @@
 target_sources(ninfer_moe_primitives PRIVATE
+  "${CMAKE_CURRENT_LIST_DIR}/latent.cu"
   "${CMAKE_CURRENT_LIST_DIR}/weights.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/routed_relu2.cu"
   "${CMAKE_CURRENT_LIST_DIR}/operands.cpp"

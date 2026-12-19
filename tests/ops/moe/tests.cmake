@@ -102,12 +102,19 @@ if(NINFER_TARGET STREQUAL "dgx_spark")
 endif()
 
 # Keep CPU planning and device execution results distinct on development hosts.
-add_executable(ninfer_routed_relu2_test "${CMAKE_CURRENT_LIST_DIR}/test_routed_relu2.cpp")
-ninfer_test_includes(ninfer_routed_relu2_test)
-ninfer_op_oracle_options(ninfer_routed_relu2_test)
-target_link_libraries(ninfer_routed_relu2_test PRIVATE
-  ninfer_moe_primitives ninfer_core ninfer_op_test_support)
-foreach(case IN ITEMS planning resident-decode indexed-graph)
-  add_test(NAME ninfer_routed_relu2_${case} COMMAND ninfer_routed_relu2_test --case mxfp4/${case})
-  ninfer_set_op_test_properties(ninfer_routed_relu2_${case} 1 "")
-endforeach()
+function(ninfer_add_moe_primitive_suite name source prefix)
+  set(target ninfer_${name}_test)
+  add_executable(${target} "${CMAKE_CURRENT_LIST_DIR}/${source}")
+  ninfer_test_includes(${target})
+  ninfer_op_oracle_options(${target})
+  target_link_libraries(${target} PRIVATE ninfer_moe_primitives ninfer_core ninfer_op_test_support)
+  foreach(case IN LISTS ARGN)
+    add_test(NAME ninfer_${name}_${case} COMMAND ${target} --case ${prefix}/${case})
+    ninfer_set_op_test_properties(ninfer_${name}_${case} 1 "")
+  endforeach()
+endfunction()
+
+ninfer_add_moe_primitive_suite(routed_relu2 test_routed_relu2.cpp mxfp4
+  planning resident-decode indexed-graph)
+ninfer_add_moe_primitive_suite(latent_moe test_latent.cpp latent
+  planning decode-graph small prefill)

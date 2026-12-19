@@ -200,6 +200,32 @@ void topk_sigmoid_route(const Tensor& x, const SigmoidRouteProfile&, const Weigh
                         const Tensor& correction_bias, ExpertRoutes& routes, MoeTokenValidity,
                         MemoryArena&, CudaExecutionView);
 
+// Latent MoE boundaries. Both projections consume the same normalized BF16 shortcut
+// x[H,T]. Publish BF16 latent[L,T] = down*x and I32/FP32 routes[K,T]. Rank experts by
+// sigmoid(gate*x) + FP32 bias[E], breaking ties by lower ID. Coefficients use the
+// uncorrected probabilities normalized to sum to scale (positive finite, no epsilon).
+// Inactive tokens get -1/0 routes. Their latent values are unused.
+struct LatentRouteProfile {
+    RouteProfile route;
+    int latent;
+    float scale;
+};
+
+[[nodiscard]] std::size_t latent_sigmoid_route_workspace_capacity_bytes(
+    const LatentRouteProfile&, int min_tokens, int max_tokens);
+void latent_sigmoid_route(const Tensor& x, const LatentRouteProfile&, const Weight& gate,
+                          const Tensor& bias, const Weight& down, ExpertRoutes&, Tensor& latent,
+                          MoeTokenValidity, MemoryArena&, CudaExecutionView);
+
+// After summing all expert contributions, write BF16 y[H,T] = up * BF16(gain * z /
+// sqrt(mean(z^2) + epsilon)), for FP32 z[L,T], BF16 gain[L], positive finite epsilon.
+// Both entries use contiguous BF16 matrices, FP32 reductions and disjoint, 16-byte
+// aligned tensors (4-byte bias). Caller scratch and stream rules match topk_softmax_route.
+[[nodiscard]] std::size_t latent_rms_project_workspace_capacity_bytes(
+    int latent, int hidden, int min_tokens, int max_tokens);
+void latent_rms_project(const Tensor& z, const Tensor& gain, float epsilon, const Weight& up,
+                        Tensor& y, MemoryArena&, CudaExecutionView);
+
 struct SigmoidMoeProfile {
     SigmoidRouteProfile routing;
     RoutedSwiGLUProfile routed;

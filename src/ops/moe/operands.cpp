@@ -201,10 +201,15 @@ void MoeOperands::write(const Tensor& tensor) {
     writes_.at(write_count_++) = operand::range(tensor, op_);
 }
 
+void MoeOperands::input_tensor(const Tensor& x, DType dtype, std::initializer_list<int> dims,
+                               const char* name) {
+    operand::tensor(x, dtype, dims, 16, op_, name, device_);
+    read(x.data, x.bytes());
+}
+
 int MoeOperands::input(const Tensor& x, int hidden) {
     require(x.ne[1] > 0, "MoE: T must be positive");
-    operand::tensor(x, DType::BF16, {hidden, x.ne[1]}, 16, op_, "x", device_);
-    read(x.data, x.bytes());
+    input_tensor(x, DType::BF16, {hidden, x.ne[1]}, "x");
     return x.ne[1];
 }
 
