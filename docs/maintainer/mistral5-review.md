@@ -87,3 +87,42 @@ criteria. Avoid forcing identical reduction order or using cross-path
 agreement as a correctness test. The scratch instrumentation and numerical
 analysis are in the local handover bundle. No tracing or route override runs
 in production.
+
+## Weight placement and probe review
+
+The previous probe treated every W1 and W2 as the first matrix of an
+entire physical object. That could select the wrong experts for a logical
+slice. The new two-matrix overload in `models/common/moe/weights.cpp` uses
+the binding origin and checks contiguity, complete rows, transposed matrix
+dimensions and total length. Other expert bodies keep their existing overloads.
+
+`mistral5/weights.cpp` assigns each bank ID once while binding.
+`plan_text_load` takes a reader, CUDA device and resident bank count.
+The leading banks stay on device. The remaining pairs keep registered host
+storage. This policy reproduces the probe baseline. The plan exposes the
+backing capacities before materialization. `TextShard` owns the backing for
+all borrowed views, and must outlive the schedule. The Engine still needs to
+choose placement within a budget that includes sequence state, workspaces,
+score buffers and expert cache storage.
+
+The cold test exercises all-host, mixed and all-device banks, invalid counts,
+nonzero row origins, a gap, a partial row and a shape mismatch. It observed
+40 blocks, 28 banks, 1,112 parameters and 160 declared uses without reading
+tensor payloads. The rebuilt artifact has 1,113 objects and occupies
+56,752,922,624 bytes across two files. The Qwen4 loading regression also passed.
+
+The probe validates integer arguments, token IDs and context bounds before
+weight allocation, checks finite scores during head comparison, and rejects
+invalid candidates or nonfinite target probabilities. It reuses device input
+and hidden buffers, drains the stream on a failed launch and discards generated
+tokens before replaying the original prompt. Invalid IDs, trailing characters,
+negative IDs and integer overflow are covered by local rejection checks.
+
+With the adapter and the new artifact, the six-ID prompt
+`1 2599 9056 1398 10188 1460` produced greedy ID 13125. The CPU head and
+GPU head agreed on argmax for 13 columns (six prefill, one continuation,
+six single-token). Largest absolute differences were 1.90735e-5 for a logit
+and 2.02809e-5 for NLL. Backing capacities were 24.2032 GB device and
+32.5142 GB host with nine resident banks. These exclude workspaces and cache.
+The observed 39.2 s load, 4.96 s prefill and 75.7 ms single step are
+diagnostic timings on a shared device. They cannot establish throughput.

@@ -117,6 +117,27 @@ BankDescription describe_bank(const artifact::Reader& reader, const ExpertBindin
              describe_weight_bank(reader.geometry(down.object), {down.begin / n, count, k, k})}};
 }
 
+BankDescription describe_bank(const artifact::Reader& reader,
+                              const artifact::ParameterReference& first,
+                              const artifact::ParameterReference& second) {
+    const auto& shape = first.shape;
+    if (shape.size() != 3 || !shape[0] || shape[0] > UINT32_MAX || !shape[1] || !shape[2] ||
+        second.shape != artifact::Shape{shape[0], shape[2], shape[1]})
+        throw artifact::ArtifactError("invalid two-matrix expert bank geometry");
+    const auto count = static_cast<std::uint32_t>(shape[0]);
+    const auto matrix = [&](const artifact::ParameterReference& ref) {
+        const auto part = region(ref);
+        const auto& g = reader.geometry(part.object);
+        const auto n = ref.shape[1], k = ref.shape[2];
+        const auto rows = artifact::checked_mul(count, n, "expert bank rows");
+        if (g.shape.empty() || g.shape.back() != k || part.begin % k || part.end < part.begin ||
+            part.end - part.begin != artifact::checked_mul(rows, k, "expert bank elements"))
+            throw artifact::ArtifactError("expert binding does not cover complete bank rows");
+        return MatrixSource{part.object, describe_weight_bank(g, {part.begin / k, count, n, n})};
+    };
+    return {matrix(first), matrix(second)};
+}
+
 std::vector<ExpertBankSource> bind_banks(std::span<const BankDescription> banks,
                                          const artifact::MaterializedArtifact& backing,
                                          std::span<const Device> devices) {

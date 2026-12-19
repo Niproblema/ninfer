@@ -131,7 +131,7 @@ include(inkling2/session_sources.cmake)
 
 if(NINFER_TARGET STREQUAL "rtx5090")
   target_sources(ninfer_model_loading PRIVATE mistral5/config.cpp mistral5/bindings.cpp mistral5/weights.cpp
-    mistral5/resolve.cpp)
+    mistral5/resolve.cpp mistral5/load.cpp)
   target_sources(ninfer_model_execution PRIVATE mistral5/state.cpp mistral5/workspace.cpp mistral5/attention.cpp
     mistral5/experts.cpp mistral5/text.cpp)
 endif()

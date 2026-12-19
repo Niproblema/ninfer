@@ -12,7 +12,7 @@ ConnectionIds connection(Bindings& b, const std::string& p) {
             b.direct(p + "_connection/writer/discount/retention_logit", {3})};
 }
 
-FeedForwardIds feed_forward(Bindings& b, const Block& block) {
+FeedForwardIds feed_forward(Bindings& b, TextIds& text, const Block& block) {
     const auto p = prefix(block.ffn_index());
     auto matrix  = [&](const std::string& name, artifact::Shape dims, QType type) {
         const auto id = b.parameter(p + name, std::move(dims), {"input"}, type);
@@ -33,10 +33,11 @@ FeedForwardIds feed_forward(Bindings& b, const Block& block) {
                                b.direct(p + "routed_expert_down_proj/weight", {768, 3072}),
                                b.direct(p + "routed_expert_up_proj/weight", {3072, 768}),
                                b.direct(p + "routed_expert_norm/weight", {768}),
-                               matrix("experts/w1", {512, 4096, 768}, QType::MXFP4),
-                               matrix("experts/w2", {512, 768, 4096}, QType::MXFP4)};
-        ff.w1      = matrix("shared_experts/w1", {4096, 3072}, QType::MXFP8);
-        ff.w2      = matrix("shared_experts/w2", {3072, 4096}, QType::MXFP8);
+                               {static_cast<std::uint32_t>(text.banks.size())}};
+        text.banks.push_back({matrix("experts/w1", {512, 4096, 768}, QType::MXFP4),
+                              matrix("experts/w2", {512, 768, 4096}, QType::MXFP4)});
+        ff.w1 = matrix("shared_experts/w1", {4096, 3072}, QType::MXFP8);
+        ff.w2 = matrix("shared_experts/w2", {3072, 4096}, QType::MXFP8);
     }
     return ff;
 }
@@ -48,7 +49,7 @@ TextIds bind_text(Bindings& b, const Config& config) {
     for (const auto& block : config.blocks) {
         BlockIds ids{
             connection(b, prefix(block.index) + "attention"), bind_attention(b, block), {}};
-        if (block.ffn != FeedForward::None) ids.ffn = feed_forward(b, block);
+        if (block.ffn != FeedForward::None) ids.ffn = feed_forward(b, text, block);
         text.blocks.push_back(std::move(ids));
     }
     text.readout = b.direct("text/wide_residual_readout/read_logit", {3});

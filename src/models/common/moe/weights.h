@@ -67,6 +67,10 @@ private:
                                             std::span<const ExpertBinding>);
 // Three rank-3 logical [E,I,H], [E,I,H], [E,H,I] bindings over affine stored banks.
 [[nodiscard]] BankDescription describe_bank(const artifact::Reader&, const ExpertBinding&);
+// Two rank-3 logical [E,I,H] and [E,H,I] bindings for an ungated expert body.
+[[nodiscard]] BankDescription describe_bank(const artifact::Reader&,
+                                            const artifact::ParameterReference& first,
+                                            const artifact::ParameterReference& second);
 [[nodiscard]] std::vector<ExpertBankSource> bind_banks(std::span<const BankDescription>,
                                                        const artifact::MaterializedArtifact&,
                                                        std::span<const Device>);

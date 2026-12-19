@@ -1,5 +1,6 @@
 #pragma once
 #include "models/mistral5/attention.h"
+#include "core/weight_bank.h"
 #include <optional>
 
 namespace ninfer::models::mistral5 {
@@ -9,7 +10,8 @@ struct ConnectionIds {
 };
 
 struct ExpertIds {
-    WeightId shortcut_read, shortcut_gain, gate, bias, down, up, norm, w1, w2;
+    WeightId shortcut_read, shortcut_gain, gate, bias, down, up, norm;
+    ExpertBankId bank;
 };
 
 struct FeedForwardIds {
@@ -25,6 +27,7 @@ struct BlockIds {
 };
 
 struct TextIds {
+    std::vector<std::pair<WeightId, WeightId>> banks;
     WeightId embedding;
     std::vector<BlockIds> blocks;
     WeightId readout, norm, output;

@@ -1,26 +1,78 @@
-#include "models/mistral5/weights.h"
-#include "models/common/bindings.h"
+#include "models/mistral5/load.h"
 #include <iostream>
 
 using namespace ninfer;
 using namespace ninfer::models::mistral5;
+
+namespace {
+void require(bool ok) {
+    if (!ok) throw std::runtime_error("Mistral 5: incorrect load plan");
+}
+
+template <class F>
+void reject(F body) {
+    try {
+        body();
+    } catch (const artifact::ArtifactError&) { return; }
+    throw std::runtime_error("Mistral 5: malformed bank accepted");
+}
+} // namespace
 
 // Optional cold validation of a converted artifact, without allocating weight storage.
 int main(int argc, char** argv) {
     if (argc != 2) return 77;
     artifact::Reader reader(argv[1]);
     const auto& d     = reader.directory();
-    const auto config = parse_config(d.component("text").config);
-    artifact::Binder binder(reader);
-    models::Bindings b(binder);
-    const auto text  = bind_text(b, config);
-    std::size_t uses = 0;
-    for (const auto& p : b.weights) uses += p.uses.size();
-    if (uses != d.uses.size() || b.weights.size() != d.bindings.size() ||
-        reader.payload_read_bytes() != 0)
-        throw std::runtime_error(
-            "Mistral 5: incomplete binding coverage or unexpected payload read");
-    std::cout << text.blocks.size() << " blocks, " << b.weights.size() << " parameters, " << uses
-              << " uses\n";
-    return 0;
+    const auto device = Device::cuda(0);
+    const auto plan   = plan_text_load(reader, device, 0);
+    std::size_t uses  = 0;
+    for (const auto& p : plan.parameters) uses += p.uses.size();
+    require(uses == d.uses.size() && plan.parameters.size() == d.bindings.size());
+    const int count = int(plan.ids.banks.size());
+    require(count > 1 && plan.storage.registered_host_bytes > 0);
+    for (int n : {1, count}) {
+        const auto mixed = plan_text_load(reader, device, n);
+        require(mixed.storage.device_capacity_bytes > plan.storage.device_capacity_bytes);
+        require(mixed.storage.registered_host_bytes < plan.storage.registered_host_bytes);
+        require((mixed.storage.host_capacity_bytes == 0) == (n == count));
+        for (int i = 0; i < count; ++i) {
+            require(mixed.specs.at(i).resident == (i < n));
+            require(mixed.bank_devices.at(i) == (i < n ? device : Device::cpu()));
+        }
+    }
+    for (int n : {-1, count + 1}) {
+        try {
+            (void)plan_text_load(reader, device, n);
+            return 1;
+        } catch (const std::invalid_argument&) {}
+    }
+    // Slice two complete experts out of the parent, preserving distinct matrix strides.
+    auto slice = [&](models::WeightId id) {
+        auto ref          = plan.parameters.at(id.index).reference;
+        const auto width  = ref.shape[1] * ref.shape[2];
+        const auto object = ref.binding.parts.front().object;
+        ref.shape[0]      = 2;
+        ref.binding       = {
+            false, {{object, width, 2 * width}, {object, 2 * width, 3 * width}}, 2 * width};
+        return ref;
+    };
+    const auto [a, b] = plan.ids.banks.front();
+    auto w1 = slice(a), w2 = slice(b);
+    auto describe   = [&] { return models::moe::describe_bank(reader, w1, w2); };
+    const auto bank = describe();
+    require(bank.gate_up.layout.region.row_begin == 4096 &&
+            bank.down.layout.region.row_begin == 768);
+    require(bank.gate_up.layout.region.count == 2 && bank.down.layout.region.count == 2);
+    ++w2.binding.parts.back().begin;
+    reject(describe);
+    w2 = slice(b);
+    --w1.binding.parts.front().begin;
+    --w1.binding.parts.back().end;
+    reject(describe);
+    w1 = slice(a);
+    ++w2.shape[1];
+    reject(describe);
+    require(reader.payload_read_bytes() == 0);
+    std::cout << plan.ids.blocks.size() << " blocks, " << plan.parameters.size() << " parameters, "
+              << uses << " uses, " << count << " expert banks\n";
 }

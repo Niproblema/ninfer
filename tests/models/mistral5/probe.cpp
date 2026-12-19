@@ -1,6 +1,7 @@
 #include "models/mistral5/experts.h"
 #include "models/mistral5/text.h"
-#include "models/common/bindings.h"
+#include "models/mistral5/load.h"
+#include <charconv>
 #include "ninfer/ops/linear_scores.h"
 #include "ninfer/ops/sampling.h"
 #include "ninfer/ops/target_logprobs.h"
@@ -26,6 +27,15 @@ using namespace ninfer::models::mistral5;
 namespace {
 constexpr int H = 3072, V = 262144;
 using Clock = std::chrono::steady_clock;
+
+int integer(std::string_view word) {
+    int value;
+    const auto end          = word.data() + word.size();
+    const auto [pos, error] = std::from_chars(word.data(), end, value);
+    if (error != std::errc{} || pos != end || value < 0)
+        throw std::invalid_argument("expected a nonnegative integer");
+    return value;
+}
 
 double seconds(Clock::time_point from) {
     return std::chrono::duration<double>(Clock::now() - from).count();
@@ -100,8 +110,8 @@ struct HeadCheck {
 
 int main(int argc, char** argv) try {
     if (argc < 5) return 77;
-    const int resident_banks = std::stoi(argv[2]), chunk = std::stoi(argv[3]),
-              generate = std::stoi(argv[4]);
+    const int resident_banks = integer(argv[2]), chunk = integer(argv[3]),
+              generate = integer(argv[4]);
     bool stepwise = false, check_head = false;
     for (int i = 5; i < argc; ++i) {
         const std::string_view flag(argv[i]);
@@ -114,86 +124,52 @@ int main(int argc, char** argv) try {
     }
     auto start = Clock::now();
     artifact::Reader reader(argv[1]);
-    const auto config = parse_config(reader.directory().component("text").config);
-    artifact::Binder binder(reader);
-    models::Bindings b(binder);
-    const auto ids = bind_text(b, config);
-
     DeviceContext ctx;
     const auto exec = ctx.execution_view();
-    std::vector<Device> devices(b.weights.size(), ctx.device());
-    std::vector<artifact::HostAccess> access(b.weights.size(), artifact::HostAccess::CpuOnly);
-    int banks = 0;
-    for (const auto& block : ids.blocks)
-        if (block.ffn && block.ffn->experts && banks++ >= resident_banks)
-            for (auto id : {block.ffn->experts->w1, block.ffn->experts->w2}) {
-                devices[id.index] = Device::cpu();
-                access[id.index]  = artifact::HostAccess::CudaTransfer;
-            }
-    std::vector<artifact::PlacementRequest> requests;
-    for (std::size_t i = 0; i < b.weights.size(); ++i)
-        for (const auto& part : b.weights[i].reference.binding.parts)
-            requests.push_back({part.object, devices[i], access[i]});
-    std::vector<std::array<artifact::ObjectHandle, 2>> objects;
-    for (const auto& block : ids.blocks)
-        if (block.ffn && block.ffn->experts)
-            objects.push_back(
-                {b.at(block.ffn->experts->w1).reference.binding.parts.front().object,
-                 b.at(block.ffn->experts->w2).reference.binding.parts.front().object});
-    const auto backing = artifact::materialize(
-        reader, artifact::plan_materialization(reader, requests, std::move(binder).finish()),
-        ctx.transfer_view());
-    const auto bound   = models::resolve_weights(std::move(b.weights), backing, devices);
-    const auto weights = resolve_text(ids, bound);
-    std::cerr << "loaded in " << seconds(start) << " s, device "
-              << backing.stats().device_capacity_bytes / 1.e9 << " GB, host "
-              << backing.stats().host_capacity_bytes / 1.e9 << " GB\n";
-
-    std::vector<ExpertBankSource> sources;
-    std::vector<ExpertBankCacheSpec> specs;
-    banks = 0;
-    for (const auto& block : ids.blocks) {
-        if (!block.ffn || !block.ffn->experts) continue;
-        const bool resident = banks < resident_banks;
-        auto bank           = [&](models::WeightId id) {
-            const auto* parent = bound[id.index].view.parts.front().parent;
-            const auto& g      = parent->geometry;
-            return bind_weight_bank(*parent,
-                                    describe_weight_bank(g, {0, 512, g.shape[1], g.shape[1]}));
-        };
-        ExpertBankSource source{bank(block.ffn->experts->w1), bank(block.ffn->experts->w2)};
-        if (!resident) {
-            source.gate_up_upload = backing.host_transfer_view(objects[banks][0]);
-            source.down_upload    = backing.host_transfer_view(objects[banks][1]);
-        }
-        specs.push_back({source.gate_up.layout, source.down.layout, resident});
-        sources.push_back(source);
-        ++banks;
-    }
+    auto placement  = plan_text_load(reader, ctx.device(), resident_banks);
+    const int limit = placement.config.max_context;
+    if (!chunk || chunk > limit || generate >= limit)
+        throw std::invalid_argument("invalid chunk or generation length");
+    std::optional<TextShard> shard;
     std::optional<Readout> readout;
-    if (check_head) {
-        std::vector<std::uint16_t> words(std::size_t(V) * H);
-        copy_bytes({words.data(), words.size() * 2, Device::cpu()},
-                   {weights.output.qdata, words.size() * 2, ctx.device()}, exec);
-        readout.emplace(words);
-    }
     HeadCheck check;
 
     std::string line;
     while (std::getline(std::cin, line)) {
         std::vector<int> tokens;
         std::istringstream in(line);
-        for (int id; in >> id;) tokens.push_back(id);
+        for (std::string word; in >> word;) {
+            const int id = integer(word);
+            if (id >= V) throw std::invalid_argument("token outside the vocabulary");
+            if (tokens.size() >= std::size_t(limit - generate))
+                throw std::invalid_argument("prompt and generation exceed context");
+            tokens.push_back(id);
+        }
         if (tokens.empty()) continue;
+        if (!shard) {
+            shard.emplace(load_text(std::move(placement), ctx.transfer_view()));
+            const auto& stats = shard->backing.stats();
+            std::cerr << "loaded in " << seconds(start) << " s, device "
+                      << stats.device_capacity_bytes / 1.e9 << " GB, host "
+                      << stats.host_capacity_bytes / 1.e9 << " GB\n";
+            if (check_head) {
+                std::vector<std::uint16_t> words(std::size_t(V) * H);
+                copy_bytes({words.data(), words.size() * 2, Device::cpu()},
+                           {shard->weights.output.qdata, words.size() * 2, ctx.device()}, exec);
+                readout.emplace(words);
+            }
+        }
+        const auto& config  = shard->config;
+        const auto& weights = shard->weights;
         const int prompt = int(tokens.size()), capacity = prompt + generate;
-        const auto plan = plan_experts(specs, std::max(1, std::min(chunk, prompt)));
-        ExpertSchedule schedule(sources, plan, ctx);
+        const auto plan = plan_experts(shard->specs, std::min(chunk, prompt));
+        ExpertSchedule schedule(shard->sources, plan, ctx);
         const auto layout = plan_state(config, capacity);
         DeviceBuffer state(ctx.device(), layout.bytes);
         DeviceBuffer scratch(ctx.device(),
                              text_workspace_bytes(config, std::min(chunk, prompt), capacity));
         MemoryArena arena(scratch.span());
-        const int width = std::max(1, std::min(chunk, prompt));
+        const int width = std::min(chunk, prompt);
         DeviceBuffer scores(ctx.device(), std::size_t(V) * width * sizeof(float)),
             keys(ctx.device(), width * sizeof(std::int64_t)),
             targets(ctx.device(), width * sizeof(int)),
@@ -202,6 +178,8 @@ int main(int argc, char** argv) try {
                                            256, ops::vocabulary_candidates_workspace_capacity_bytes(
                                                     V, width, 1)));
         MemoryArena head_arena(head_scratch.span());
+        DeviceBuffer in_ids(ctx.device(), width * sizeof(int)),
+            out(ctx.device(), std::size_t(H) * width * 2);
         std::vector<std::uint16_t> words;
         std::vector<float> hidden, nlls;
         std::vector<int> best;
@@ -209,9 +187,7 @@ int main(int argc, char** argv) try {
         // Hidden columns, then the production head: FP32 scores, greedy candidates and the
         // log-probability of each next token. The last column has no target and scores token 0.
         auto run = [&](int prefix, int t) {
-            DeviceBuffer in_ids(ctx.device(), t * sizeof(int)),
-                out(ctx.device(), std::size_t(H) * t * 2);
-            in_ids.copy_from_host(tokens.data() + prefix, in_ids.size());
+            in_ids.copy_from_host(tokens.data() + prefix, t * sizeof(int));
             std::vector<int> wanted(t, 0);
             for (int i = 0; i < t && prefix + i + 1 < int(tokens.size()); ++i)
                 wanted[i] = tokens[prefix + i + 1];
@@ -223,16 +199,24 @@ int main(int argc, char** argv) try {
             Tensor target_tensor(targets.span(), DType::I32, {t});
             Tensor logprob_tensor(logprobs.span(), DType::FP32, {t});
             const auto s = Clock::now();
-            text_hidden(config, weights, schedule, layout, state.span(), prefix, id_tensor,
-                        out_tensor, arena, exec);
-            ops::linear_scores(out_tensor, weights.output, score_tensor, exec);
-            ops::vocabulary_candidates(score_tensor.view({V, t, 1}), 0, V, nullptr, {}, {},
-                                       ops::CandidateFormat::Keys, key_tensor, head_arena, exec);
-            ops::target_logprobs(score_tensor, target_tensor, V, logprob_tensor, exec);
-            ctx.synchronize();
+            try {
+                text_hidden(config, weights, schedule, layout, state.span(), prefix, id_tensor,
+                            out_tensor, arena, exec);
+                ops::linear_scores(out_tensor, weights.output, score_tensor, exec);
+                ops::vocabulary_candidates(score_tensor.view({V, t, 1}), 0, V, nullptr, {}, {},
+                                           ops::CandidateFormat::Keys, key_tensor, head_arena,
+                                           exec);
+                ops::target_logprobs(score_tensor, target_tensor, V, logprob_tensor, exec);
+                ctx.synchronize();
+            } catch (...) {
+                try {
+                    ctx.synchronize();
+                } catch (...) {}
+                throw;
+            }
             model_seconds += seconds(s);
             words.resize(std::size_t(H) * t);
-            out.copy_to_host(words.data(), out.size());
+            out.copy_to_host(words.data(), words.size() * sizeof(std::uint16_t));
             hidden.resize(words.size());
             for (std::size_t i = 0; i < words.size(); ++i) hidden[i] = bf16(words[i]);
             std::vector<std::uint64_t> key(t);
@@ -244,6 +228,8 @@ int main(int argc, char** argv) try {
             for (int i = 0; i < t; ++i) {
                 best[i] = int(UINT32_MAX - std::uint32_t(key[i]));
                 nlls[i] = -logprob[i];
+                if (best[i] < 0 || best[i] >= V || !std::isfinite(nlls[i]))
+                    throw std::runtime_error("invalid candidate or target log probability");
             }
             if (!readout) return;
             std::vector<float> device_scores(std::size_t(V) * t);
@@ -251,8 +237,11 @@ int main(int argc, char** argv) try {
             for (int i = 0; i < t; ++i) {
                 const auto host  = readout->logits(hidden.data() + std::size_t(i) * H);
                 const auto* mine = device_scores.data() + std::size_t(i) * V;
-                for (int v = 0; v < V; ++v)
-                    check.score = std::max(check.score, double(std::abs(host[v] - mine[v])));
+                for (int v = 0; v < V; ++v) {
+                    if (!std::isfinite(host[v]) || !std::isfinite(mine[v]))
+                        throw std::runtime_error("non-finite host or device logit");
+                    check.score = std::max(check.score, std::abs(double(host[v]) - mine[v]));
+                }
                 const auto r = score(host, wanted[i]);
                 check.nll    = std::max(check.nll, std::abs(r.nll - nlls[i]));
                 check.argmax += r.best != best[i];
@@ -297,6 +286,7 @@ int main(int argc, char** argv) try {
                       << (schedule.uploaded_bytes() - uploaded) / 1.e6 / generate << " MB/token\n";
         }
         if (stepwise) {
+            tokens.resize(prompt);
             state.fill();
             double error = 0, power = 0, worst = 0, step_nll = 0;
             for (int i = 0; i < prompt; ++i) {

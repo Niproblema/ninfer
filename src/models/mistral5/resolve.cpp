@@ -12,7 +12,6 @@ TextWeights resolve_text(const TextIds& ids, std::span<const BoundWeight> params
         return Connection{x(c.gain), x(c.read), x(c.write), x(c.retention)};
     };
     TextWeights out{w(ids.embedding), {}, x(ids.readout), x(ids.norm), w(ids.output)};
-    std::uint32_t bank = 0;
     for (const auto& block : ids.blocks) {
         BlockWeights b{
             connection(block.connection), resolve_attention(block.attention, params), {}};
@@ -24,7 +23,7 @@ TextWeights resolve_text(const TextIds& ids, std::span<const BoundWeight> params
                 b.ffn->experts = ExpertWeights{x(e.shortcut_read), x(e.shortcut_gain),
                                                w(e.gate),          x(e.bias),
                                                w(e.down),          w(e.up),
-                                               x(e.norm),          {bank++}};
+                                               x(e.norm),          e.bank};
             }
         }
         out.blocks.push_back(std::move(b));
