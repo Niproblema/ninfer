@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <type_traits>
 
 namespace ninfer::ops {
 namespace {
@@ -53,14 +54,22 @@ __device__ __forceinline__ SoftmaxMass read_mass(const unsigned long long* recor
                      : SoftmaxMass{};
 }
 
-__device__ __forceinline__ void load_bf16x8(const __nv_bfloat16* src, int available, bool aligned16,
-                                            __nv_bfloat16 (&dst)[8]) {
+__device__ __forceinline__ float logit(__nv_bfloat16 value) { return __bfloat162float(value); }
+
+__device__ __forceinline__ float logit(float value) { return value; }
+
+template <class Logit>
+__device__ __forceinline__ void load_logits8(const Logit* src, int available, bool aligned16,
+                                             Logit (&dst)[8]) {
     if (aligned16 && available >= 8) {
-        const uint4 raw = *reinterpret_cast<const uint4*>(src);
-        std::memcpy(dst, &raw, sizeof(raw));
+        constexpr int kWords = sizeof(Logit) * 8 / sizeof(uint4);
+        uint4 raw[kWords];
+#pragma unroll
+        for (int i = 0; i < kWords; ++i) raw[i] = reinterpret_cast<const uint4*>(src)[i];
+        std::memcpy(dst, raw, sizeof(raw));
     } else {
 #pragma unroll
-        for (int j = 0; j < 8; ++j) dst[j] = j < available ? src[j] : __float2bfloat16(0.0f);
+        for (int j = 0; j < 8; ++j) dst[j] = j < available ? src[j] : Logit{};
     }
 }
 
@@ -98,9 +107,9 @@ __device__ __forceinline__ unsigned int load_mask8(const std::uint32_t* mask_row
     return bits;
 }
 
-template <int Items, bool RelativeLse, int MinBlocks>
+template <int Items, bool RelativeLse, int MinBlocks, class Logit>
 __launch_bounds__(kBlockThreads, MinBlocks) __global__
-    void threshold_partial(const __nv_bfloat16* logits, int rows, int begin, int domain,
+    void threshold_partial(const Logit* logits, int rows, int begin, int domain,
                            const SamplingConfig* configs, const int* valid, TokenRows drafts,
                            int tokens, std::int64_t column_offset, unsigned long long* output,
                            int partials, int capacity) {
@@ -117,12 +126,12 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
         return;
     }
 
-    const int start      = partial * kTile;
-    const auto base      = column * rows;
-    const int origin     = std::int64_t(begin) + start < domain ? begin + start : 0;
-    const auto remaining = std::int64_t(domain) - begin - start;
-    const int available  = remaining > 0 ? int(min(std::int64_t(rows - start), remaining)) : 0;
-    const auto* row_ptr  = logits + base + start;
+    const int start           = partial * kTile;
+    const auto base           = column * rows;
+    const int origin          = std::int64_t(begin) + start < domain ? begin + start : 0;
+    const auto remaining      = std::int64_t(domain) - begin - start;
+    const int available       = remaining > 0 ? int(min(std::int64_t(rows - start), remaining)) : 0;
+    const auto* row_ptr       = logits + base + start;
     const bool logits_aligned = (reinterpret_cast<std::uintptr_t>(row_ptr) & 15U) == 0;
 
     SamplingConfig cfg{};
@@ -150,71 +159,79 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
     __shared__ unsigned int compact_keys[kSamplerCandidateCap];
     SoftmaxMass mass;
 
-    if (!penalties) {
-        if (cap == 1) {
-            unsigned int best = 0;
+    // Unpenalized BF16 scores fit compact tile keys. Every other case orders full FP32 scores.
+    bool selected = false;
+    if constexpr (std::is_same_v<Logit, __nv_bfloat16>) {
+        if (!penalties) {
+            if (cap == 1) {
+                unsigned int best = 0;
 #pragma unroll
-            for (int v = 0; v < kVecCount; ++v) {
-                const int chunk_base = (v * kBlockThreads + tid) * 8;
-                const int avail      = available - chunk_base;
-                if (avail > 0) {
-                    __nv_bfloat16 vals[8];
-                    load_bf16x8(row_ptr + chunk_base, avail, logits_aligned, vals);
-                    const unsigned int mask_bits =
-                        load_mask8(mask_row, origin + chunk_base, avail);
+                for (int v = 0; v < kVecCount; ++v) {
+                    const int chunk_base = (v * kBlockThreads + tid) * 8;
+                    const int avail      = available - chunk_base;
+                    if (avail > 0) {
+                        Logit vals[8];
+                        load_logits8(row_ptr + chunk_base, avail, logits_aligned, vals);
+                        const unsigned int mask_bits =
+                            load_mask8(mask_row, origin + chunk_base, avail);
 #pragma unroll
-                    for (int j = 0; j < 8; ++j) {
-                        if (mask_bits & (1U << j)) {
-                            best = max(best,
-                                       sampling_bf16_tile_sort_key<Compact>(vals[j], chunk_base + j));
-                            if constexpr (RelativeLse)
-                                mass.add(__bfloat162float(vals[j]), temperature);
+                        for (int j = 0; j < 8; ++j) {
+                            if (mask_bits & (1U << j)) {
+                                best = max(best, sampling_bf16_tile_sort_key<Compact>(
+                                                     vals[j], chunk_base + j));
+                                if constexpr (RelativeLse) mass.add(logit(vals[j]), temperature);
+                            }
                         }
                     }
                 }
-            }
-            best = __reduce_max_sync(0xffffffffU, best);
-            if ((tid & 31) == 0) storage.greedy_warp_compact[tid >> 5] = best;
-            __syncthreads();
-            if (tid < 32) {
-                best = __reduce_max_sync(0xffffffffU,
-                                         tid < kBlockThreads / 32 ? storage.greedy_warp_compact[tid]
-                                                                  : 0U);
-                if (tid == 0) result[0] = sampling_expand_bf16_tile_sort_key<Compact>(best, origin);
-            }
-            if (tid > 0 && tid < capacity) result[tid] = 0;
-        } else {
-            unsigned int keys[Items];
-#pragma unroll
-            for (int v = 0; v < kVecCount; ++v) {
-                const int chunk_base = (v * kBlockThreads + tid) * 8;
-                const int avail      = available - chunk_base;
-                if (avail > 0) {
-                    __nv_bfloat16 vals[8];
-                    load_bf16x8(row_ptr + chunk_base, avail, logits_aligned, vals);
-                    const unsigned int mask_bits =
-                        load_mask8(mask_row, origin + chunk_base, avail);
-#pragma unroll
-                    for (int j = 0; j < 8; ++j) {
-                        const bool ok  = (mask_bits & (1U << j)) != 0;
-                        keys[v * 8 + j] =
-                            ok ? sampling_bf16_tile_sort_key<Compact>(vals[j], chunk_base + j) : 0U;
-                        if constexpr (RelativeLse)
-                            if (ok) mass.add(__bfloat162float(vals[j]), temperature);
-                    }
-                } else {
-#pragma unroll
-                    for (int j = 0; j < 8; ++j) keys[v * 8 + j] = 0U;
+                best = __reduce_max_sync(0xffffffffU, best);
+                if ((tid & 31) == 0) storage.greedy_warp_compact[tid >> 5] = best;
+                __syncthreads();
+                if (tid < 32) {
+                    best = __reduce_max_sync(0xffffffffU, tid < kBlockThreads / 32
+                                                              ? storage.greedy_warp_compact[tid]
+                                                              : 0U);
+                    if (tid == 0)
+                        result[0] = sampling_expand_bf16_tile_sort_key<Compact>(best, origin);
                 }
+                if (tid > 0 && tid < capacity) result[tid] = 0;
+            } else {
+                unsigned int keys[Items];
+#pragma unroll
+                for (int v = 0; v < kVecCount; ++v) {
+                    const int chunk_base = (v * kBlockThreads + tid) * 8;
+                    const int avail      = available - chunk_base;
+                    if (avail > 0) {
+                        Logit vals[8];
+                        load_logits8(row_ptr + chunk_base, avail, logits_aligned, vals);
+                        const unsigned int mask_bits =
+                            load_mask8(mask_row, origin + chunk_base, avail);
+#pragma unroll
+                        for (int j = 0; j < 8; ++j) {
+                            const bool ok = (mask_bits & (1U << j)) != 0;
+                            keys[v * 8 + j] =
+                                ok ? sampling_bf16_tile_sort_key<Compact>(vals[j], chunk_base + j)
+                                   : 0U;
+                            if constexpr (RelativeLse)
+                                if (ok) mass.add(logit(vals[j]), temperature);
+                        }
+                    } else {
+#pragma unroll
+                        for (int j = 0; j < 8; ++j) keys[v * 8 + j] = 0U;
+                    }
+                }
+                Compact::select_values(keys, cap, compact_keys, storage.compact);
+                __syncthreads();
+                if (tid < cap)
+                    result[tid] =
+                        sampling_expand_bf16_tile_sort_key<Compact>(compact_keys[tid], origin);
+                else if (tid < capacity)
+                    result[tid] = 0;
             }
-            Compact::select_values(keys, cap, compact_keys, storage.compact);
-            __syncthreads();
-            if (tid < cap)
-                result[tid] = sampling_expand_bf16_tile_sort_key<Compact>(compact_keys[tid], origin);
-            else if (tid < capacity)
-                result[tid] = 0;
+            selected = true;
         }
-    } else {
+    }
+    if (!selected) {
         const auto drafts_row = drafts[b];
         const bool use_tile_overlay =
             static_cast<bool>(drafts_row) && t <= DraftCountTile<kTile>::kMaxPrefix;
@@ -230,13 +247,12 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
                 const int chunk_base = (v * kBlockThreads + tid) * 8;
                 const int avail      = available - chunk_base;
                 if (avail > 0) {
-                    __nv_bfloat16 vals[8];
+                    Logit vals[8];
                     int cnts[8];
-                    load_bf16x8(row_ptr + chunk_base, avail, logits_aligned, vals);
+                    load_logits8(row_ptr + chunk_base, avail, logits_aligned, vals);
                     load_i32x8(counts_ptr ? counts_ptr + chunk_base : nullptr, avail,
                                counts_aligned, cnts);
-                    const unsigned int mask_bits =
-                        load_mask8(mask_row, origin + chunk_base, avail);
+                    const unsigned int mask_bits = load_mask8(mask_row, origin + chunk_base, avail);
 #pragma unroll
                     for (int j = 0; j < 8; ++j) {
                         if (mask_bits & (1U << j)) {
@@ -250,7 +266,7 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
                                     for (int d = 0; d < t; ++d) count += drafts_row[d] == token;
                             }
                             const float score =
-                                sampling_penalized_logit(__bfloat162float(vals[j]), cfg, count);
+                                sampling_penalized_logit(logit(vals[j]), cfg, count);
                             best = max(best, static_cast<unsigned long long>(
                                                  score_id_order_key(score, token)));
                             if constexpr (RelativeLse) mass.add(score, temperature);
@@ -260,7 +276,8 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
             }
             if (use_tile_overlay) __syncthreads();
             best = block_reduce_max_key(best, storage.greedy_warp_wide);
-            if (tid == 0) result[0] = best;
+            if (tid == 0)
+                result[0] = best;
             else if (tid < capacity)
                 result[tid] = 0;
         } else {
@@ -270,13 +287,12 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
                 const int chunk_base = (v * kBlockThreads + tid) * 8;
                 const int avail      = available - chunk_base;
                 if (avail > 0) {
-                    __nv_bfloat16 vals[8];
+                    Logit vals[8];
                     int cnts[8];
-                    load_bf16x8(row_ptr + chunk_base, avail, logits_aligned, vals);
+                    load_logits8(row_ptr + chunk_base, avail, logits_aligned, vals);
                     load_i32x8(counts_ptr ? counts_ptr + chunk_base : nullptr, avail,
                                counts_aligned, cnts);
-                    const unsigned int mask_bits =
-                        load_mask8(mask_row, origin + chunk_base, avail);
+                    const unsigned int mask_bits = load_mask8(mask_row, origin + chunk_base, avail);
 #pragma unroll
                     for (int j = 0; j < 8; ++j) {
                         if (mask_bits & (1U << j)) {
@@ -290,7 +306,7 @@ __launch_bounds__(kBlockThreads, MinBlocks) __global__
                                     for (int d = 0; d < t; ++d) count += drafts_row[d] == token;
                             }
                             const float score =
-                                sampling_penalized_logit(__bfloat162float(vals[j]), cfg, count);
+                                sampling_penalized_logit(logit(vals[j]), cfg, count);
                             keys[v * 8 + j] = score_id_order_key(score, token);
                             if constexpr (RelativeLse) mass.add(score, temperature);
                         } else {
@@ -365,14 +381,15 @@ __launch_bounds__(kBlockThreads, 3) __global__
         return;
     }
 
-    const int begin         = blockIdx.x * kFanIn;
-    const auto cfg          = configs[b];
-    const int cap           = cfg.temperature > 0.0f ? sampling_candidate_cap(cfg, kSamplerCandidateCap) : 1;
+    const int begin = blockIdx.x * kFanIn;
+    const auto cfg  = configs[b];
+    const int cap = cfg.temperature > 0.0f ? sampling_candidate_cap(cfg, kSamplerCandidateCap) : 1;
     const float temperature = cfg.temperature > 0.0f ? cfg.temperature : 1.0f;
     const auto* records     = input + (std::int64_t(blockIdx.y) * lists + begin) * width;
     const int count         = min(lists - begin, kFanIn);
 
     using Selector = ThresholdSelection<kBlockThreads, MergeItems>;
+
     __shared__ union {
         typename Selector::Storage wide;
         unsigned long long warp_keys[kBlockThreads / 32];
@@ -384,10 +401,12 @@ __launch_bounds__(kBlockThreads, 3) __global__
         for (int i = tid; i < count; i += kBlockThreads) {
             const auto* record = records + std::int64_t(i) * width;
             best               = max(best, record[0]);
-            if constexpr (RelativeLse) mass.merge(read_mass(record, kSamplerCandidateCap), temperature);
+            if constexpr (RelativeLse)
+                mass.merge(read_mass(record, kSamplerCandidateCap), temperature);
         }
         best = block_reduce_max_key(best, storage.warp_keys);
-        if (tid == 0) result[0] = best;
+        if (tid == 0)
+            result[0] = best;
         else if (tid < kSamplerCandidateCap)
             result[tid] = 0;
         if constexpr (RelativeLse) {
@@ -451,10 +470,10 @@ void select_candidates(const Tensor& logits, int token_begin, int token_domain,
 
     const auto columns  = std::int64_t(tokens) * batch;
     const auto selected = plan(rows, columns, cap, RelativeLse);
-    operand::tensor(logits, DType::BF16, {rows, tokens, batch}, 2, kOp, "logits",
-                    execution.device());
-    operand::tensor(out, DType::I64, {out.ne[0], tokens, batch}, 8, kOp, "out",
-                    execution.device());
+    const bool fp32     = logits.dtype == DType::FP32;
+    operand::tensor(logits, fp32 ? DType::FP32 : DType::BF16, {rows, tokens, batch}, fp32 ? 4 : 2,
+                    kOp, "logits", execution.device());
+    operand::tensor(out, DType::I64, {out.ne[0], tokens, batch}, 8, kOp, "out", execution.device());
     if (valid_columns.data)
         operand::tensor(valid_columns, DType::I32, {batch}, 4, kOp, "valid columns",
                         execution.device());
@@ -495,15 +514,20 @@ void select_candidates(const Tensor& logits, int token_begin, int token_domain,
         auto* result    = output + offset * out.ne[0];
         auto* partial   = selected.partials == 1 ? result : first;
         const dim3 grid(selected.partials, width);
-        if (selected.tile == kWideTile) {
-            threshold_partial<16, RelativeLse, 3><<<grid, kBlockThreads, 0, stream>>>(
-                static_cast<const __nv_bfloat16*>(logits.data), rows, token_begin, token_domain,
-                configs, valid_ptr, draft_rows, tokens, offset, partial, selected.partials, cap);
-        } else {
-            threshold_partial<8, RelativeLse, 4><<<grid, kBlockThreads, 0, stream>>>(
-                static_cast<const __nv_bfloat16*>(logits.data), rows, token_begin, token_domain,
-                configs, valid_ptr, draft_rows, tokens, offset, partial, selected.partials, cap);
-        }
+        const auto partials = [&]<class Logit>(const Logit* data) {
+            if (selected.tile == kWideTile)
+                threshold_partial<16, RelativeLse, 3, Logit><<<grid, kBlockThreads, 0, stream>>>(
+                    data, rows, token_begin, token_domain, configs, valid_ptr, draft_rows, tokens,
+                    offset, partial, selected.partials, cap);
+            else
+                threshold_partial<8, RelativeLse, 4, Logit><<<grid, kBlockThreads, 0, stream>>>(
+                    data, rows, token_begin, token_domain, configs, valid_ptr, draft_rows, tokens,
+                    offset, partial, selected.partials, cap);
+        };
+        if (fp32)
+            partials(static_cast<const float*>(logits.data));
+        else
+            partials(static_cast<const __nv_bfloat16*>(logits.data));
         if (cap == 1) {
             if (selected.partials > 1)
                 merge_greedy<RelativeLse><<<width, 128, 0, stream>>>(
@@ -534,8 +558,7 @@ std::size_t vocabulary_candidates_workspace_capacity_bytes(std::int32_t physical
                                                            std::int64_t max_columns,
                                                            std::int32_t candidates,
                                                            CandidateFormat format) {
-    return capacity(physical_rows, max_columns, candidates,
-                    format == CandidateFormat::KeysWithLse);
+    return capacity(physical_rows, max_columns, candidates, format == CandidateFormat::KeysWithLse);
 }
 
 void vocabulary_candidates(const Tensor& logits, std::int32_t token_begin,

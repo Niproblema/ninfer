@@ -22,7 +22,9 @@ std::uint64_t key(float score, int id) {
 
 struct Fixture {
     int v, t, b, r, k, domain, mask_stride, steps;
+    bool fp32;
     std::vector<std::uint16_t> logits;
+    std::vector<float> wide;
     std::vector<int> counts, valid, drafts;
     std::vector<std::uint32_t> masks;
     std::vector<ops::SamplingConfig> configs;
@@ -31,12 +33,13 @@ struct Fixture {
     MemoryArena workspace;
 
     Fixture(int rows, int tokens, int batch, int ranks, int cap, bool penalties, bool masked,
-            int proposal_columns = -1)
+            int proposal_columns = -1, bool wide_logits = false)
         : v(rows), t(tokens), b(batch), r(ranks), k(cap), domain(v * r - 3),
           mask_stride((domain + 31) / 32), steps(proposal_columns < 0 ? t - 1 : proposal_columns),
-          logits(std::size_t(v) * t * b * r), counts(std::size_t(domain) * b), valid(b, t),
+          fp32(wide_logits), logits(std::size_t(v) * t * b * r),
+          counts(std::size_t(domain) * b), valid(b, t),
           drafts(std::max(1, steps) * b), masks(std::size_t(mask_stride) * t * b, UINT32_MAX),
-          configs(b), d_logits(logits.size() * 2), d_counts(counts.size() * 4), d_valid(b * 4),
+          configs(b), d_logits(logits.size() * word()), d_counts(counts.size() * 4), d_valid(b * 4),
           d_drafts(drafts.size() * 4), d_masks(masks.size() * 4),
           d_configs(b * sizeof(ops::SamplingConfig)), d_keys(std::size_t(k) * t * b * r * 8),
           d_work(std::max<std::size_t>(
@@ -76,7 +79,19 @@ struct Fixture {
                     for (int col = 0; col < t * b; ++col)
                         logits[(std::size_t(rank) * b * t + col) * v + local] = f32_to_bf16(10000);
         }
+        // Exact FP32 scores between BF16 neighbors, keeping every tie and both zeros.
+        if (fp32) {
+            wide.resize(logits.size());
+            for (std::size_t i = 0; i < logits.size(); ++i)
+                wide[i] = bf16_to_f32(logits[i]) * (2051.0F / 2048.0F);
+        }
         reset(0);
+    }
+
+    std::size_t word() const { return fp32 ? sizeof(float) : sizeof(std::uint16_t); }
+
+    double score_at(std::size_t index) const {
+        return fp32 ? wide[index] : bf16_to_f32(logits[index]);
     }
 
     void reset(int phase) {
@@ -100,7 +115,8 @@ struct Fixture {
                         masks[at] |= bit;
                 }
         }
-        d_logits.copy_from_host(logits.data(), logits.size() * 2);
+        d_logits.copy_from_host(fp32 ? static_cast<const void*>(wide.data()) : logits.data(),
+                                logits.size() * word());
         d_counts.copy_from_host(counts.data(), counts.size() * 4);
         d_valid.copy_from_host(valid.data(), b * 4);
         d_drafts.copy_from_host(drafts.data(), drafts.size() * 4);
@@ -113,9 +129,9 @@ struct Fixture {
     void launch(CudaExecutionView cuda, Tensor* records = nullptr,
                 MemoryArena* confidence_workspace = nullptr) {
         for (int rank = 0; rank < r; ++rank) {
-            Tensor input(d_logits.span().subspan(std::size_t(rank) * v * t * b * 2,
-                                                 std::size_t(v) * t * b * 2),
-                         DType::BF16, {v, t, b});
+            Tensor input(d_logits.span().subspan(std::size_t(rank) * v * t * b * word(),
+                                                 std::size_t(v) * t * b * word()),
+                         fp32 ? DType::FP32 : DType::BF16, {v, t, b});
             auto out        = (records ? *records : keys).slice(3, rank, 1);
             const auto* cfg = static_cast<const ops::SamplingConfig*>(d_configs.data());
             if (records)
@@ -143,8 +159,8 @@ struct Fixture {
                             continue;
                         int count = counts[row * domain + id];
                         for (int j = 0; j < col; ++j) count += drafts[row * steps + j] == id;
-                        double score = bf16_to_f32(
-                            logits[((std::size_t(rank) * b + row) * t + col) * v + local]);
+                        double score =
+                            score_at(((std::size_t(rank) * b + row) * t + col) * v + local);
                         score -= double(c.presence_penalty) * (count > 0) +
                                  double(c.frequency_penalty) * count;
                         candidates.emplace_back(score, id);
@@ -311,8 +327,9 @@ int probability_readout(int rows, int ranks, int cap, int batch) {
            confidence.verify_guards("vocabulary confidence output");
 }
 
-int extraction(int rows, int tokens, int batch, int ranks, int cap, bool controls, int steps = -1) {
-    Fixture f(rows, tokens, batch, ranks, cap, controls, controls, steps);
+int extraction(int rows, int tokens, int batch, int ranks, int cap, bool controls, int steps = -1,
+               bool fp32 = false) {
+    Fixture f(rows, tokens, batch, ranks, cap, controls, controls, steps, fp32);
     auto& device = cuda_environment().context;
     DecodeGraphDefinition definition;
     definition.capture(device.stream(), [&] { f.launch(device.execution_view()); });
@@ -1117,6 +1134,15 @@ void add_vocabulary_cases(ninfer::test::OpSuite& suite) {
                               std::to_string(controls),
                           [=] { return extraction(v, t, b, r, cap, controls); },
                           {{"execution", "graph"}, {"format", "bf16"}});
+    for (auto [v, t, b, r] : {std::array{7, 1, 1, 4}, std::array{513, 6, 4, 4},
+                              std::array{131072, 1, 8, 2}, std::array{1025, 16, 8, 2}})
+        for (int cap : {1, 20})
+            for (bool controls : {false, true})
+                suite.add("vocabulary_candidates/fp32/v" + std::to_string(v) + "/t" +
+                              std::to_string(t) + "/b" + std::to_string(b) + "/k" +
+                              std::to_string(cap) + "/controls" + std::to_string(controls),
+                          [=] { return extraction(v, t, b, r, cap, controls, -1, true); },
+                          {{"execution", "graph"}, {"format", "fp32"}});
     for (int cap : {1, 20})
         suite.add("vocabulary_candidates/long_columns/k" + std::to_string(cap),
                   [=] { return long_columns(cap); });

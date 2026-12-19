@@ -64,7 +64,7 @@ enum class CandidateFormat : std::uint8_t {
 
 /**
  * Sole O(V) vocabulary reduction Op. Selects local vocabulary candidates from contiguous BF16
- * logits [V,T,B]. Local row v has global ID token_begin+v; only IDs < token_domain participate.
+ * or FP32 logits [V,T,B]. Local row v has global ID token_begin+v; only IDs < token_domain participate.
  * token_begin>=0, token_domain>0, V,T,B>0.
  *
  * Output `out` is contiguous I64 [W,T,B], where W = K + (format == KeysWithLse ? 1 : 0) and

@@ -63,6 +63,11 @@ if(NINFER_TARGET STREQUAL "dgx_spark")
   ninfer_linear_format_tests(topk bf16 mxfp8)
 endif()
 
+if(NINFER_TARGET STREQUAL "rtx5090")
+  ninfer_linear_suite(scores test.cpp)
+  ninfer_linear_format_tests(scores bf16)
+endif()
+
 ninfer_linear_suite(bias test.cpp cases_native.cpp)
 ninfer_linear_format_tests(bias bf16)
 if(NINFER_TARGET STREQUAL "dgx_spark")
