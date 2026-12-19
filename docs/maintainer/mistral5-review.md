@@ -212,3 +212,127 @@ tiny signed input, the normal scale limit and a rounding boundary using the
 independent host codec. All five sparse cases passed with the adapter.
 Seven text cases passed, including the fixed-cache paths. The original
 selection and numerical tolerances are unchanged.
+
+## Precision decision
+
+Keep A16 as the default. The probe experiment measures input rounding
+in isolation. It provides insufficient evidence for switching a kernel
+or claiming a quality improvement. The checkpoint's A8 permission and a
+decision to use A8 at runtime are separate.
+
+A scratch build ran three modes on the same eight short English, French
+and Chinese passages. There were 290 IDs including one BOS per passage
+and 282 next-token targets. Use nine resident banks, chunk 64 and no
+generation. Accumulate summed NLL across passages and divide by the number
+of targets before exponentiating. The input file SHA-256 is
+`c132d6d7a6fff0503ff7745ffc39a4914558baaf71e165ecdf29069f6574ea50`.
+
+* Mode 0 uses the production A16 projections.
+* Mode 1 rounds each normalized sparse Q/K/V input after the indexer and
+  each dense or shared FFN input to block MXFP8 and back. The round trip
+  groups 32 adjacent BF16 values and uses upward exponent rounding with
+  E4M3 codes. The scratch kernel matched an independent host codec on
+  32,768 values including zeros and scale boundaries.
+* Mode 2 also applies the round trip to the projected latent input of the
+  routed MXFP4 experts. The router and indexer keep their original inputs.
+
+| Mode | Mean NLL | Perplexity | Top-1 correct | Texts with higher NLL than A16 |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 2.497941 | 12.1574 | 136 | — |
+| 1 | 2.495605 | 12.1291 | 137 | 4 |
+| 2 | 2.491930 | 12.0846 | 134 | 4 |
+
+The scratch experiment leaves the second expert projection, intermediate
+nonlinearities, accumulators, output projections and vocabulary head on their
+existing paths. Full W4A8 needs its own independent reference tests and a
+broader corpus. No A8 kernel selection or schedule tuning is included here.
+
+## Reproduction and outstanding work
+
+Review in order with `git log --reverse --oneline 5e78d161..HEAD` and
+`git diff 2ac94ec5..HEAD`. The loader is in `e8a4eda1`, fixed slots in
+`f3fd0714`, snapshots in `e0fcba21` and sparse scales in `43f20678`.
+The original uncommitted text patch predates `987224b2` and is obsolete.
+
+Use the fork's feature branch. Select Python 3.11 and a CUDA toolkit
+supported on the destination. Follow [build instructions](build-system.md).
+Use explicit source, artifact and build paths. On a new machine create a
+fresh build tree. Run the following in a shell without the diagnostic
+adapter, stopping on the first failure and retaining the failing case.
+
+```bash
+set -e
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+nvcc --version
+nvcc -arch=sm_120a -c -x cu /dev/null -o /dev/null
+cmake --preset rtx5090-dev -DNINFER_BUILD_BENCHMARKS=OFF
+B=build/rtx5090-dev
+cmake --build "$B" --target ninfer_mistral5_gpu_check -j4
+cmake --build "$B" --target ninfer_mistral5_attention_check -j4
+cmake --build "$B" --target ninfer_mistral5_text_check -j4
+cmake --build "$B" -j4 --target ninfer_linear_scores_test ninfer_sampling_test \
+  ninfer_reduction_test ninfer_qwen4_loading_test ninfer_mistral5_bindings_test \
+  ninfer_mistral5_probe ninfer_tokenizer_probe
+for suite in linear_scores sampling reduction qwen4_loading; do
+  "$B/tests/ninfer_${suite}_test"
+done
+```
+
+With `PY` set to the absolute interpreter path, `SRC` to the verified
+checkpoint directory and `ART` to an explicit new output path, run the
+following. Reuse an existing post-registry artifact by skipping conversion.
+Avoid using an older artifact with different convolution layout or metadata.
+
+```bash
+mkdir -p .agent-tmp/nano/peer
+"$PY" -m pytest -q -o cache_dir=.agent-tmp/nano/peer/pytest-cache \
+  --basetemp=.agent-tmp/nano/peer/data tests/convert/test_mistral5.py \
+  tests/convert/test_mxfp4.py tests/artifact/test_mxfp4.py
+"$PY" tests/text/tekken.py "$B/tests/ninfer_tokenizer_probe"
+"$PY" -m tools.convert --model "$SRC" --recipe mistral5_nano \
+  --device cpu --cpu-threads 8 --out "$ART"
+"$B/tests/ninfer_mistral5_bindings_test" "$ART"
+printf '1 2599 9056 1398 10188 1460\n' |
+  "$B/tests/ninfer_mistral5_probe" "$ART" 9 64 1 --stepwise --check-head
+```
+
+For the 36-token comparison run the probe three times with `9 64 0 --stepwise`,
+`9 64 0 --stepwise --fixed FILE` and `10 64 0 --stepwise`, passing the same
+IDs on stdin. The file contains whitespace-separated pairs of global bank
+ordinal and local expert ID. The handover includes the test pairs, ID files,
+experiment code and diagnostic logs. The repository excludes weights and
+temporary experiments.
+
+The next integration work is an Engine startup budget, rank program,
+session ownership and text frontend. Tekken tokenization alone does not
+cover the chat template, model settings, reasoning, tool-call grammar, stop
+conditions or protocol tests. Keep all user-facing generation and scoring
+on the public Engine. Further work includes production priority calibration,
+CPU/GPU expert scheduling, streamed decode graphs and optional MTP.
+Validate on the updated driver before reporting prefill, decode or peak
+VRAM. Vision remains out of scope.
+
+## Verification ledger
+
+At `43f20678` the Python subset above passed 16 tests. The synthetic Tekken
+regression, state and registry checks, Qwen4 loading regression and cold
+Nano bindings test passed. The native strict GPU target failed first on
+`delta/decode` in 0.24 s on retry. The later strict targets depend on it.
+Running the individual suites with the external adapter yielded the following
+counts with no skipped cases. These counts include host planning checks.
+
+| Suite | Passed |
+| --- | ---: |
+| Delta product | 2 |
+| Sparse MQA | 5 |
+| Wide residual | 1 |
+| Clamped ReLU² | 6 |
+| Latent MoE | 4 |
+| Routed ReLU² | 3 |
+| Projected attention | 4 |
+| Text | 7 |
+| Total | 32 |
+
+The A8 comparison was rebuilt and repeated at this revision. Both runs
+gave the same reported per-passage NLL to seven decimal places. The
+session-level and throughput questions above remain open.
