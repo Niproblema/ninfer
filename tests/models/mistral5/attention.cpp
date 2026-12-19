@@ -43,6 +43,50 @@ double boundary_reference(int token) {
     return v / (1. + zeros * std::exp(-16. * v));
 }
 
+int snapshot() {
+    if (cuda_unavailable()) throw OpTestSkip("no usable CUDA device");
+    auto& ctx       = cuda_environment().context;
+    const auto exec = ctx.execution_view();
+    const Config config{{{0, Mixer::Sparse, FeedForward::None},
+                         {1, Mixer::DeltaProduct, FeedForward::None},
+                         {2, Mixer::Sparse, FeedForward::None}},
+                        32,
+                        eps,
+                        1.e-6F,
+                        .1F,
+                        16.F,
+                        3.16F};
+    constexpr int committed = 3;
+    const auto original = plan_state(config, 7), resumed = plan_state(config, 19);
+    const auto n = original.snapshot_bytes(committed);
+    if (n != original.recurrent_bytes + 2 * 660 * committed ||
+        n != resumed.snapshot_bytes(committed))
+        throw std::runtime_error("incorrect compact snapshot size");
+    GuardedDeviceBuffer input(original.bytes), image(n), output(resumed.bytes);
+    std::vector<std::uint8_t> source(original.bytes), expected(resumed.bytes, 0xa5),
+        actual(resumed.bytes);
+    for (std::size_t i = 0; i < source.size(); ++i)
+        source[i] = std::uint8_t((i * 17 + i / 256) % 251);
+    std::copy_n(source.begin(), original.recurrent_bytes, expected.begin());
+    for (const int i : {0, 2}) {
+        const auto a = std::get<SparseState<TensorRegion>>(original.blocks[i]);
+        const auto b = std::get<SparseState<TensorRegion>>(resumed.blocks[i]);
+        std::copy_n(source.begin() + a.index.region.offset, 132 * committed,
+                    expected.begin() + b.index.region.offset);
+        std::copy_n(source.begin() + a.kv.region.offset, 528 * committed,
+                    expected.begin() + b.kv.region.offset);
+    }
+    input.copy_from_host(source.data(), source.size());
+    output.fill(0xa5);
+    original.save(committed, input.span(), image.span(), exec);
+    resumed.restore(committed, image.span(), output.span(), exec);
+    ctx.synchronize();
+    output.copy_to_host(actual.data(), actual.size());
+    if (actual != expected) throw std::runtime_error("incorrect restored bytes or modified suffix");
+    return input.verify_guards("source") + image.verify_guards("snapshot") +
+           output.verify_guards("resumed");
+}
+
 int run(Mixer kind, bool boundary = false) {
     if (cuda_unavailable()) throw OpTestSkip("no usable CUDA device");
     auto& ctx         = cuda_environment().context;
@@ -58,6 +102,25 @@ int run(Mixer kind, bool boundary = false) {
     double scalar      = 0;
     int failures       = 0;
     for (int prefix : {0, prefill}) {
+        if (prefix) {
+            // Destroy the live state between prefill and graph replay. The
+            // subsequent scalar checks require both history and recurrent data.
+            const auto bytes = layout.snapshot_bytes(prefix);
+            PinnedHostBuffer image(bytes);
+            try {
+                layout.save(prefix, backing.span(), image.span().subspan(0, bytes - 1), exec);
+                throw std::runtime_error("short snapshot accepted");
+            } catch (const std::invalid_argument&) {}
+            try {
+                layout.restore(prefix, backing.span().subspan(0, bytes), backing.span(), exec);
+                throw std::runtime_error("overlapping snapshot accepted");
+            } catch (const std::invalid_argument&) {}
+            layout.save(prefix, backing.span(), image.span(), exec);
+            ctx.synchronize();
+            backing.fill(0xff);
+            layout.restore(prefix, image.span(), backing.span(), exec);
+            ctx.synchronize();
+        }
         const int t = prefix ? 1 : prefill;
         std::vector<float> x(H * t);
         std::vector<double> expected(H * t);
@@ -114,6 +177,7 @@ int main(int argc, char** argv) {
     using namespace ninfer::test;
     using namespace ninfer::models::mistral5;
     OpSuite suite(false);
+    suite.add("attention/snapshot", snapshot);
     suite.add("attention/delta", [] { return run(Mixer::DeltaProduct); });
     suite.add("attention/sparse", [] { return run(Mixer::Sparse); });
     suite.add("attention/boundary", [] { return run(Mixer::Sparse, true); });

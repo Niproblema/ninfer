@@ -1,4 +1,5 @@
 #include "models/mistral5/state.h"
+#include "core/transfer.h"
 #include <stdexcept>
 
 namespace ninfer::models::mistral5 {
@@ -27,6 +28,60 @@ StateLayout plan_state(const Config& cfg, int capacity) {
                 layout.add_tensor(DType::U8, {528, capacity}, 256, "sparse KV")};
     result.bytes = layout.finish(256);
     return result;
+}
+
+namespace {
+// A compact image holds one recurrent prefix, followed by only the live
+// sparse rows in block order. The sequence owner supplies the exact length.
+template <class F>
+std::size_t snapshot_regions(const StateLayout& layout, int committed, F emit) {
+    if (committed < 1 || committed > layout.capacity)
+        throw std::invalid_argument("Mistral 5: invalid snapshot length");
+    std::size_t cursor = 0;
+    const auto append  = [&](std::size_t offset, std::size_t bytes) {
+        if (bytes) emit(offset, cursor, bytes);
+        cursor += bytes;
+    };
+    append(0, layout.recurrent_bytes);
+    for (const auto& block : layout.blocks)
+        if (const auto* sparse = std::get_if<SparseState<TensorRegion>>(&block))
+            for (const auto* rows : {&sparse->index, &sparse->kv})
+                append(rows->region.offset, rows->region.bytes / layout.capacity * committed);
+    return cursor;
+}
+
+void validate_snapshot(const StateLayout& layout, int committed, ConstMemorySpan state,
+                       ConstMemorySpan image, CudaExecutionView exec) {
+    if (state.device != exec.device() || state.bytes < layout.bytes ||
+        image.bytes != layout.snapshot_bytes(committed))
+        throw std::invalid_argument("Mistral 5: snapshot extent or state device mismatch");
+    if (state.device == image.device) {
+        const auto a = reinterpret_cast<std::uintptr_t>(state.data);
+        const auto b = reinterpret_cast<std::uintptr_t>(image.data);
+        if (a <= b ? b - a < layout.bytes : a - b < image.bytes)
+            throw std::invalid_argument("Mistral 5: snapshot overlaps live state");
+    }
+}
+} // namespace
+
+std::size_t StateLayout::snapshot_bytes(int committed) const {
+    return snapshot_regions(*this, committed, [](auto, auto, auto) {});
+}
+
+void StateLayout::save(int committed, ConstMemorySpan state, MemorySpan image,
+                       CudaExecutionView exec) const {
+    validate_snapshot(*this, committed, state, image, exec);
+    snapshot_regions(*this, committed, [&](auto live, auto packed, auto n) {
+        copy_bytes_async(image.subspan(packed, n), state.subspan(live, n), exec);
+    });
+}
+
+void StateLayout::restore(int committed, ConstMemorySpan image, MemorySpan state,
+                          CudaExecutionView exec) const {
+    validate_snapshot(*this, committed, state, image, exec);
+    snapshot_regions(*this, committed, [&](auto live, auto packed, auto n) {
+        copy_bytes_async(state.subspan(live, n), image.subspan(packed, n), exec);
+    });
 }
 
 AttentionState<Tensor> StateLayout::bind(std::size_t block, MemorySpan backing) const {

@@ -174,3 +174,24 @@ check on two short samples. A representative calibration corpus, disjoint
 evaluation prompts and native measurements are needed before choosing
 production priorities. The test priorities are deliberately absent from
 the model and default schedule.
+
+## Committed sequence snapshots
+
+A sequence can resume at the exact length where its image was saved.
+Recurrent state cannot be rewound by shortening an index. `StateLayout`
+packs the recurrent state and convolution histories together, followed by
+only the committed index and KV rows for each sparse layer. A shared
+layout walk defines sizing, saving and restoring. The image may reside on
+the device or in pinned host memory. No snapshot allocation is implicit.
+The caller owns the length, backing and stream ordering, and must discard
+a partially written destination on failure. Only publish after completion.
+A zero-length sequence starts from freshly cleared recurrent state.
+
+The host checks cover valid and invalid lengths. A device test round-trips
+two sparse layers around a recurrent layer from capacity 7 to 19, checking
+the bytes of the restored prefix and the untouched suffix. The projected
+attention tests save to pinned memory, poison live state, restore and then
+decode through a CUDA graph with the original mathematical references.
+They also reject short and overlapping images. Four attention cases passed
+with the adapter, including the 2,048-token transition. The session still
+needs to own prefix identity, commit, pause, failure recovery and reclamation.

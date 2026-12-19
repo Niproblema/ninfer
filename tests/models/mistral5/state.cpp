@@ -88,6 +88,14 @@ int main(int argc, char** argv) {
     }
     const auto layout = plan_state(c, 129);
     require(layout.recurrent_bytes == 3 * 887808);
+    for (int count : {1, 3, 129})
+        require(layout.snapshot_bytes(count) == layout.recurrent_bytes + count * 660);
+    for (int count : {0, -1, 130}) {
+        try {
+            (void)layout.snapshot_bytes(count);
+            return 1;
+        } catch (const std::invalid_argument&) {}
+    }
     HostBuffer storage(layout.bytes);
     const auto delta  = std::get<DeltaState<Tensor>>(layout.bind(3, storage.span()));
     const auto sparse = std::get<SparseState<Tensor>>(layout.bind(2, storage.span()));
