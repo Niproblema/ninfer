@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <fstream>
 #include <optional>
 #include <sstream>
 #include <thread>
@@ -19,7 +20,8 @@ using namespace ninfer;
 using namespace ninfer::models::mistral5;
 
 // Optional validation of a converted artifact with real weights, outside the Engine.
-// Usage: probe ARTIFACT RESIDENT_BANKS CHUNK GENERATE [--stepwise] [--check-head]
+// Usage: probe ARTIFACT RESIDENT_BANKS CHUNK GENERATE [--stepwise] [--check-head] [--fixed FILE]
+// Optional FILE lists pairs of zero-based host bank and expert IDs to retain.
 // Each stdin line holds one token sequence. Prints the teacher-forced mean NLL of the
 // line and its greedy continuation from the device FP32 head. --stepwise adds the hidden
 // difference between chunked prefill and token-by-token execution of the same sequence.
@@ -112,10 +114,19 @@ int main(int argc, char** argv) try {
     if (argc < 5) return 77;
     const int resident_banks = integer(argv[2]), chunk = integer(argv[3]),
               generate = integer(argv[4]);
+    std::vector<ExpertKey> fixed;
     bool stepwise = false, check_head = false;
     for (int i = 5; i < argc; ++i) {
         const std::string_view flag(argv[i]);
-        if (flag == "--stepwise")
+        if (flag == "--fixed" && i + 1 < argc) {
+            std::ifstream input(argv[++i]);
+            if (!input) throw std::invalid_argument("cannot open fixed expert file");
+            for (std::string bank, expert; input >> bank;) {
+                if (!(input >> expert)) throw std::invalid_argument("missing expert ID");
+                fixed.push_back({{unsigned(integer(bank))}, unsigned(integer(expert))});
+            }
+            if (input.bad()) throw std::runtime_error("cannot read fixed expert file");
+        } else if (flag == "--stepwise")
             stepwise = true;
         else if (flag == "--check-head")
             check_head = true;
@@ -162,7 +173,9 @@ int main(int argc, char** argv) try {
         const auto& config  = shard->config;
         const auto& weights = shard->weights;
         const int prompt = int(tokens.size()), capacity = prompt + generate;
-        const auto plan = plan_experts(shard->specs, std::min(chunk, prompt));
+        const auto plan = plan_experts(shard->specs, std::min(chunk, prompt), fixed);
+        std::cerr << "fixed " << plan.cache.config.fixed_bytes << " pool "
+                  << plan.cache.config.capacity_bytes << " bytes\n";
         ExpertSchedule schedule(shard->sources, plan, ctx);
         const auto layout = plan_state(config, capacity);
         DeviceBuffer state(ctx.device(), layout.bytes);
@@ -287,6 +300,7 @@ int main(int argc, char** argv) try {
         }
         if (stepwise) {
             tokens.resize(prompt);
+            const auto uploaded = schedule.uploaded_bytes();
             state.fill();
             double error = 0, power = 0, worst = 0, step_nll = 0;
             for (int i = 0; i < prompt; ++i) {
@@ -305,6 +319,8 @@ int main(int argc, char** argv) try {
             std::cout << "stepwise relative RMS difference " << std::sqrt(error / power)
                       << " worst token " << worst;
             if (prompt > 1) std::cout << " nll " << step_nll / (prompt - 1);
+            std::cout << " uploaded " << (schedule.uploaded_bytes() - uploaded) / 1.e6 / prompt
+                      << " MB/token";
             std::cout << "\n";
         }
     }

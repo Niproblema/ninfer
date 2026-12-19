@@ -126,3 +126,51 @@ and 2.02809e-5 for NLL. Backing capacities were 24.2032 GB device and
 32.5142 GB host with nine resident banks. These exclude workspaces and cache.
 The observed 39.2 s load, 4.96 s prefill and 75.7 ms single step are
 diagnostic timings on a shared device. They cannot establish throughput.
+
+## Persistent host expert slots
+
+`plan_experts` accepts explicit global bank and expert pairs for host banks.
+Each pair gets a stable offset and uploads on first demand. This avoids
+unneeded transfers on short prompts. A shared mutable region holds the largest
+per-bank miss set, bounded by the smaller of ten times the token extent and
+512 minus that bank's fixed count. Only misses enter `replace`. All selected
+keys enter `prepare`, `acquire` and `release`. Fully resident banks retain
+their direct path. Priorities persist for one schedule. The probe creates
+a schedule per input line and retains it through that line's stepwise replay.
+
+The planner test checks mixed banks, the shared peak, duplicate keys,
+invalid IDs and attempts to pin resident entries. The device tests check
+the scalar hidden reference, guarded buffers and exact payload volume for
+zero, four and 512 retained entries. Fully fixed banks still require a
+route readback with this implementation.
+
+### Transfer experiment
+
+The baseline uses nine resident banks, leaving **19** host banks. Each
+native MXFP4 expert pair occupies 3,342,336 payload bytes. Rank the host
+experts by occurrence count in the 108-token chunked trace, breaking ties
+by ascending global bank then ID. Keep the first 512 pairs. For comparison
+one additional complete bank consumes the same 1,711,276,032 bytes of
+device payload. Host storage and cache metadata differ.
+
+The separate 36-token input is the last line of the local
+`.agent-tmp/nano/takeover/probe/ids.txt`. Run each mode with chunk 64 and
+no generation. Measure data bytes from the expert cache, excluding offset
+copies and route readbacks. Start with a cold cache, prefill, reset sequence
+state and replay the **same** tokens one at a time with the cache warm.
+
+| Placement | Device weights (GB) | Cache pool (GB) | Cold prefill upload (GB) | Warm replay (MB/token) |
+| --- | ---: | ---: | ---: | ---: |
+| 9 banks | 24.2032 | 1.2032 | 7.00888 | 635.044 |
+| 9 banks + 512 fixed | 24.2032 | 2.9145 | 7.00888 | 571.447 |
+| 10 banks | 25.9145 | 1.2032 | 6.71810 | 601.620 |
+
+Mean NLL printed as 1.03611 chunked and 1.03712 stepwise in all three
+runs. Retaining individual experts reduced warm replay traffic by 5.0%
+versus ten banks, while the tenth bank transferred less on cold prefill.
+The experiment was performed before the sparse scale change below.
+Warm replay is optimistic for unseen continuations. This is a feasibility
+check on two short samples. A representative calibration corpus, disjoint
+evaluation prompts and native measurements are needed before choosing
+production priorities. The test priorities are deliberately absent from
+the model and default schedule.

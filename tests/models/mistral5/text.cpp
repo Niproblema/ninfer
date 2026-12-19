@@ -72,7 +72,31 @@ std::vector<double> reference(int t, FeedForward ffn) {
     return out;
 }
 
-int run(FeedForward kind, bool resident = true) {
+int planning() {
+    const auto matrix = [](unsigned n, unsigned k) {
+        const auto g = weight_geometry(QType::MXFP4, QuantLayout::RowGroupScale,
+                                       std::array<std::uint64_t, 3>{512, n, k});
+        return describe_weight_bank(g, {0, 512, n, n});
+    };
+    const ExpertBankCacheSpec host{matrix(4096, 768), matrix(768, 4096), false};
+    std::array banks{host, host, host};
+    banks[1].resident = true;
+    const std::array fixed{ExpertKey{{0}, 1}, ExpertKey{{0}, 2}, ExpertKey{{2}, 1}};
+    const auto plan  = plan_experts(banks, 64, fixed);
+    const auto entry = plan.cache.banks.front().entry_bytes;
+    if (plan.cache.config.fixed_bytes != 3 * entry ||
+        plan.cache.config.capacity_bytes != (3 + 511) * entry)
+        throw std::runtime_error("Mistral 5: incorrect shared miss window");
+    for (const auto key : {ExpertKey{{1}, 0}, ExpertKey{{0}, 512}, ExpertKey{{3}, 0}, fixed[0]}) {
+        try {
+            (void)plan_experts(banks, 1, std::array{fixed[0], key});
+        } catch (const std::invalid_argument&) { continue; }
+        throw std::runtime_error("Mistral 5: invalid fixed key accepted");
+    }
+    return 0;
+}
+
+int run(FeedForward kind, bool resident = true, unsigned keep = 0) {
     if (cuda_unavailable()) throw OpTestSkip("no usable CUDA device");
     auto& ctx       = cuda_environment().context;
     const auto exec = ctx.execution_view();
@@ -117,7 +141,15 @@ int run(FeedForward kind, bool resident = true) {
                                        {0}};
         }
     }
-    const auto plan = plan_experts(specs, 3);
+    std::vector<ExpertKey> fixed;
+    for (unsigned i = 0; i < keep; ++i) fixed.push_back({{0}, 511 - i});
+    const auto plan = plan_experts(specs, 3, fixed);
+    if (keep) {
+        const auto entry = plan.cache.banks.front().entry_bytes;
+        if (plan.cache.config.fixed_bytes != keep * entry ||
+            plan.cache.config.capacity_bytes != (keep + std::min(30U, 512 - keep)) * entry)
+            throw std::runtime_error("incorrect fixed expert budget");
+    }
     ExpertSchedule schedule(sources, plan, ctx);
     auto layout = plan_state(cfg, 4);
     GuardedDeviceBuffer state(layout.bytes);
@@ -147,7 +179,8 @@ int run(FeedForward kind, bool resident = true) {
                                      reference(t, kind), {.004, 1e-6, .005});
         failures += out.verify_guards("hidden") + scratch.verify_guards("workspace");
     }
-    const auto expected = resident ? 0 : 20 * plan.cache.banks.front().payload_bytes;
+    const auto expected =
+        resident ? 0 : (20 - std::min(keep, 10U)) * plan.cache.banks.front().payload_bytes;
     if (schedule.uploaded_bytes() != expected)
         throw std::runtime_error("wrong distinct expert upload volume");
     return failures + state.verify_guards("state");
@@ -159,9 +192,12 @@ int main(int argc, char** argv) {
     using namespace ninfer::test;
     using namespace ninfer::models::mistral5;
     OpSuite suite(false);
+    suite.add("text/planning", planning);
     suite.add("text/mixer", [] { return run(FeedForward::None); });
     suite.add("text/dense", [] { return run(FeedForward::Dense); });
     suite.add("text/resident", [] { return run(FeedForward::Experts); });
     suite.add("text/streamed", [] { return run(FeedForward::Experts, false); });
+    suite.add("text/fixed", [] { return run(FeedForward::Experts, false, 4); });
+    suite.add("text/all_fixed", [] { return run(FeedForward::Experts, false, 512); });
     return suite.main(argc, argv);
 }

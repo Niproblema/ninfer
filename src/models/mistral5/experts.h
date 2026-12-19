@@ -3,17 +3,21 @@
 #include "core/buffer.h"
 #include "core/expert_cache.h"
 #include "ninfer/ops/moe.h"
+#include <bitset>
 
 namespace ninfer::models::mistral5 {
 
-// Each host bank can select at most min(E, K*T) distinct experts. One upload
-// window is shared by successive layers. Resident banks bypass the window.
+// Selected host experts have permanent slots, populated on first use. Successive
+// layers share a miss window for at most min(E - fixed_in_bank, K*T) entries.
+// Fully resident banks bypass both regions.
 struct ExpertPlan {
     ExpertCacheRequirements cache;
+    std::vector<ExpertPlacement> fixed;
     std::size_t route_bytes = 0;
 };
 
-[[nodiscard]] ExpertPlan plan_experts(std::span<const ExpertBankCacheSpec>, int max_tokens);
+[[nodiscard]] ExpertPlan plan_experts(std::span<const ExpertBankCacheSpec>, int max_tokens,
+                                      std::span<const ExpertKey> fixed = {});
 
 // Single compute stream, one in-flight route readback. The shard owns the source
 // planes and registrations. Call start after routing and finish after submitting
@@ -28,6 +32,7 @@ public:
 
 private:
     ExpertPlan plan_;
+    std::vector<std::bitset<512>> fixed_;
     std::vector<ExpertBankDeviceView> resident_;
     std::unique_ptr<ExpertCache> cache_;
     PinnedHostBuffer routes_;
