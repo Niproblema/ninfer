@@ -13,6 +13,10 @@ using Byte        = std::uint8_t;
 constexpr int top = 2048, D = 256, heads = 16, chunk = 16, threads = 256;
 constexpr auto name = "sparse_mqa";
 
+int scored_tokens(int tokens, int context) {
+    return std::clamp(context - top, 0, tokens);
+}
+
 struct Operands {
     Device device;
     op::Range dst, scratch{};
@@ -69,7 +73,7 @@ __global__ void pack(const B* x, const B* v, Row<G>* rows, int n) {
 __global__ void score(const Row<1>* q, const Row<1>* keys, const B* weights, unsigned* scores,
                       int context, int prefix) {
     const int lane = threadIdx.x % 32, t = blockIdx.y, pos = blockIdx.x * 8 + threadIdx.x / 32;
-    if (pos > prefix + t || prefix + t < top) return;
+    if (pos > prefix + t) return;
     float dots[4] = {};
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
@@ -86,15 +90,17 @@ __global__ void score(const Row<1>* q, const Row<1>* keys, const B* weights, uns
     if (!lane) scores[t * context + pos] = common::ordered_score_bits(total);
 }
 
+// All causal positions fit in the index. Emit the whole dense prefix in one launch.
+__global__ void dense_ids(int* ids, int prefix) {
+    const int t = blockIdx.x, n = prefix + t + 1;
+    for (int i = threadIdx.x; i < top; i += threads) ids[t * top + i] = i < n ? i : -1;
+}
+
 // Find the exact FP32 cutoff one byte at a time. Compact strictly larger
 // scores first, then the earliest positions tied at the cutoff.
 __global__ void select_ids(const unsigned* scores, int* ids, int context, int prefix) {
     const int t = blockIdx.x, n = prefix + t + 1, tid = threadIdx.x;
     ids += t * top;
-    if (n <= top) {
-        for (int i = tid; i < top; i += threads) ids[i] = i < n ? i : -1;
-        return;
-    }
     scores += t * context;
     using Scan = cub::BlockScan<int, threads>;
     __shared__ typename Scan::TempStorage tmp;
@@ -211,7 +217,8 @@ void pack_sparse_kv(const Tensor& k, const Tensor& v, Tensor& packed, CudaExecut
 std::size_t sparse_index_workspace_capacity_bytes(int tokens, int context) {
     if (tokens < 1 || tokens > context || context > (1 << 20))
         throw std::invalid_argument("sparse_index: invalid extent");
-    return context <= top ? 0 : sizeof(unsigned) * std::min(chunk, tokens) * context;
+    const int scored = scored_tokens(tokens, context);
+    return sizeof(unsigned) * std::min(chunk, scored) * context;
 }
 
 void sparse_index(const Tensor& q, const Tensor& k, const Tensor& weights, Tensor& ids,
@@ -231,14 +238,17 @@ void sparse_index(const Tensor& q, const Tensor& k, const Tensor& weights, Tenso
     args.input(q, DType::U8, {132, 4 * t}, "q");
     args.input(k, DType::U8, {132, c}, "k");
     args.input(weights, DType::BF16, {4, t}, "weights");
-    for (int i = 0; i < t; i += chunk) {
+    const int dense = t - scored_tokens(t, c);
+    if (dense) {
+        dense_ids<<<dense, threads, 0, exec.stream()>>>(static_cast<int*>(ids.data), c - t);
+        CUDA_CHECK(cudaGetLastError());
+    }
+    for (int i = dense; i < t; i += chunk) {
         const int count = std::min(chunk, t - i), prefix = c - t + i;
-        if (prefix + count > top) {
-            score<<<dim3((prefix + count + 7) / 8, count), threads, 0, exec.stream()>>>(
-                static_cast<const Row<1>*>(q.data) + 4 * i, static_cast<const Row<1>*>(k.data),
-                static_cast<const B*>(weights.data) + 4 * i, scores, c, prefix);
-            CUDA_CHECK(cudaGetLastError());
-        }
+        score<<<dim3((prefix + count + 7) / 8, count), threads, 0, exec.stream()>>>(
+            static_cast<const Row<1>*>(q.data) + 4 * i, static_cast<const Row<1>*>(k.data),
+            static_cast<const B*>(weights.data) + 4 * i, scores, c, prefix);
+        CUDA_CHECK(cudaGetLastError());
         select_ids<<<count, threads, 0, exec.stream()>>>(
             scores, static_cast<int*>(ids.data) + std::size_t(i) * top, c, prefix);
         CUDA_CHECK(cudaGetLastError());

@@ -18,3 +18,22 @@ target_link_libraries(ninfer_mistral5_bindings_test PRIVATE ninfer_core ninfer_a
 ninfer_add_op_test(ninfer_mistral5_attention_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/attention.cpp"
   LIBRARIES ninfer_model_execution)
+
+# Keep the first device check independent of the full model execution library.
+add_custom_target(ninfer_mistral5_gpu_check
+  COMMAND $<TARGET_FILE:ninfer_mistral5_state_test>
+  COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_LIST_DIR}/check_gpu.cmake"
+          $<TARGET_FILE:ninfer_delta_product_test>
+          $<TARGET_FILE:ninfer_sparse_mqa_test>
+          $<TARGET_FILE:ninfer_wide_residual_test>
+          $<TARGET_FILE:ninfer_clamped_relu2_test>
+          $<TARGET_FILE:ninfer_latent_moe_test>
+          $<TARGET_FILE:ninfer_routed_relu2_test>
+  USES_TERMINAL VERBATIM)
+
+# Also exercise projection dispatch, cache transitions and graph decode.
+add_custom_target(ninfer_mistral5_attention_check
+  COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_LIST_DIR}/check_gpu.cmake"
+          $<TARGET_FILE:ninfer_mistral5_attention_test>
+  DEPENDS ninfer_mistral5_gpu_check
+  USES_TERMINAL VERBATIM)

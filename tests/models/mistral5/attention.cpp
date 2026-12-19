@@ -7,7 +7,7 @@ namespace ninfer::test {
 namespace {
 using namespace models::mistral5;
 constexpr int H = 3072;
-constexpr std::array<float, 4> signal{.25F, .5F, -.25F, 1.F};
+constexpr std::array<float, 4> signal{.25F, .5F, -.25F, -.5F};
 constexpr float eps = 1.e-5F;
 
 // All projections pick a single channel, giving a tractable analytic reference
@@ -15,14 +15,14 @@ constexpr float eps = 1.e-5F;
 struct Fixture {
     std::vector<DeviceBuffer> buffers;
 
-    Weight matrix(int n, int k, bool mx, int source) {
+    Weight matrix(int n, int k, bool mx, int source, int stride = 1) {
         const auto g = weight_geometry(mx ? QType::MXFP8 : QType::BF16,
                                        mx ? QuantLayout::RowGroupScale : QuantLayout::Contiguous,
                                        std::array<std::uint64_t, 2>{unsigned(n), unsigned(k)});
         std::vector<unsigned char> data(g.bytes);
         if (mx) std::fill(data.begin() + g.scale_offset, data.end(), 127);
         if (source >= 0)
-            for (int r = 0; r < n; ++r) {
+            for (int r = 0; r < n; r += stride) {
                 const int index = r * k + source;
                 if (mx)
                     data[index] = 0x38;
@@ -66,11 +66,16 @@ struct Fixture {
     }
 
     AttentionWeights sparse() {
-        return SparseWeights<Weight, Tensor>{matrix(4096, H, true, 0), matrix(256, H, true, 1),
-                                             matrix(256, H, true, 1),  matrix(H, 4096, true, 4095),
-                                             matrix(512, H, true, 0),  matrix(128, H, false, 0),
-                                             matrix(4, H, false, 1),   constant(H, 1),
-                                             constant(H, 0),           constant(128, 1),
+        return SparseWeights<Weight, Tensor>{matrix(4096, H, true, 0),
+                                             matrix(256, H, true, 1),
+                                             matrix(256, H, true, 1),
+                                             matrix(H, 4096, true, 4095),
+                                             matrix(512, H, true, 0, 128),
+                                             matrix(128, H, false, 2, 128),
+                                             matrix(4, H, false, 0),
+                                             constant(H, 1),
+                                             constant(H, 0),
+                                             constant(128, 1),
                                              constant(128, 0)};
     }
 };
@@ -99,12 +104,23 @@ double reference(Mixer kind, int token, double& state) {
     return gated / std::sqrt(gated * gated + eps);
 }
 
-int run(Mixer kind) {
+// Position zero has the highest attention logit but the only negative index
+// key in the active channel. At position 2048 the indexer must evict it,
+// retaining the new token and 2047 zero values. Uniform scores would instead
+// evict the new token. Both errors are visible in the projected output.
+double boundary_reference(int token) {
+    const double v  = token == 2048 ? .5 : .75;
+    const int zeros = token == 2048 ? 2047 : token;
+    return v / (1. + zeros * std::exp(-16. * v));
+}
+
+int run(Mixer kind, bool boundary = false) {
     if (cuda_unavailable()) throw OpTestSkip("no usable CUDA device");
-    auto& ctx       = cuda_environment().context;
-    const auto exec = ctx.execution_view();
-    const Config config{{{0, kind, FeedForward::None}}, 4, eps, 1.e-6F, .1F, 16.F, 3.16F};
-    const auto layout = plan_state(config, 4);
+    auto& ctx         = cuda_environment().context;
+    const auto exec   = ctx.execution_view();
+    const int prefill = boundary ? 2048 : 3;
+    const Config config{{{0, kind, FeedForward::None}}, prefill + 1, eps, 1.e-6F, .1F, 16.F, 3.16F};
+    const auto layout = plan_state(config, prefill + 1);
     GuardedDeviceBuffer backing(layout.bytes);
     backing.fill();
     auto state = layout.bind(0, backing.span());
@@ -112,14 +128,22 @@ int run(Mixer kind) {
     const auto weights = kind == Mixer::Sparse ? f.sparse() : f.delta();
     double scalar      = 0;
     int failures       = 0;
-    for (int prefix : {0, 3}) {
-        const int t = prefix ? 1 : 3;
+    for (int prefix : {0, prefill}) {
+        const int t = prefix ? 1 : prefill;
         std::vector<float> x(H * t);
         std::vector<double> expected(H * t);
         for (int i = 0; i < t; ++i) {
-            x[H * i]     = 1.F;
-            x[H * i + 1] = signal[prefix + i];
-            std::fill_n(expected.begin() + H * i, H, reference(kind, prefix + i, scalar));
+            const int token = prefix + i;
+            x[H * i]        = 1.F;
+            if (boundary) {
+                x[H * i + 1] = token == 0 ? .75F : token == 2048 ? .5F : 0.F;
+                x[H * i + 2] = token == 0 ? -1.F : 1.F;
+            } else {
+                x[H * i + 1] = signal[token];
+            }
+            const double value =
+                boundary ? boundary_reference(token) : reference(kind, token, scalar);
+            std::fill_n(expected.begin() + H * i, H, value);
         }
         auto dx = to_device_bf16(x);
         GuardedDeviceBuffer out(t * H * 2), scratch(attention_workspace_bytes(kind, t, prefix + t));
@@ -139,6 +163,17 @@ int run(Mixer kind) {
         failures +=
             verify_reduction("projected attention", from_device_bf16(out.data(), expected.size()),
                              expected, {.004, 1e-6, .005});
+        if (const auto* d = std::get_if<DeltaState<Tensor>>(&state)) {
+            const auto history = from_device_bf16(d->v.data, 3 * 4608);
+            for (int j = 0; j < 3; ++j)
+                for (int c = 0; c < 4608; ++c)
+                    if (history[j * 4608 + c] != signal[prefix + t - 3 + j])
+                        throw std::runtime_error("incorrect value convolution history");
+            const auto actual = from_device<float>(d->recurrent.data, 128 * 64 * 24);
+            failures += verify_reduction(
+                "projected delta state", std::vector<double>(actual.begin(), actual.end()),
+                std::vector<double>(actual.size(), scalar), {3.e-6, 2.e-6, 1.e-5});
+        }
         failures += out.verify_guards("output") + scratch.verify_guards("workspace");
     }
     return failures + backing.verify_guards("state");
@@ -152,5 +187,6 @@ int main(int argc, char** argv) {
     OpSuite suite(false);
     suite.add("attention/delta", [] { return run(Mixer::DeltaProduct); });
     suite.add("attention/sparse", [] { return run(Mixer::Sparse); });
+    suite.add("attention/boundary", [] { return run(Mixer::Sparse, true); });
     return suite.main(argc, argv);
 }

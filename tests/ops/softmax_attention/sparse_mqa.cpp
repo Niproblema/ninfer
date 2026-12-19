@@ -13,6 +13,7 @@ using Byte = std::uint8_t;
 int planning() {
     if (sparse_index_workspace_capacity_bytes(1, top) != 0 ||
         sparse_index_workspace_capacity_bytes(1, top + 1) != (top + 1) * 4 ||
+        sparse_index_workspace_capacity_bytes(128, top + 1) != (top + 1) * 4 ||
         sparse_index_workspace_capacity_bytes(128, 1 << 20) != 64 * 1024 * 1024)
         return 1;
     for (auto [t, c] : {std::pair{0, 1}, {2, 1}, {1, (1 << 20) + 1}}) {
@@ -162,6 +163,6 @@ int main(int argc, char** argv) {
     suite.add("sparse/planning", planning);
     suite.add("sparse/short", [] { return run(5, 5); });
     suite.add("sparse/decode", [] { return run(1, 4099); }, {{"execution", "graph"}});
-    suite.add("sparse/boundary", [] { return run(17, 2063); });
+    suite.add("sparse/boundary", [] { return run(19, 2065); });
     return suite.main(argc, argv);
 }

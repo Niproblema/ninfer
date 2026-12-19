@@ -1,0 +1,21 @@
+# Mixed host/device suites can succeed with partial skips. Run each declared
+# case separately so that a skipped device case always returns 77.
+math(EXPR last "${CMAKE_ARGC} - 1")
+foreach(i RANGE 3 ${last})
+  set(suite "${CMAKE_ARGV${i}}")
+  execute_process(COMMAND "${suite}" --list OUTPUT_VARIABLE cases
+                  OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  if(NOT cases)
+    message(FATAL_ERROR "No cases in ${suite}")
+  endif()
+  string(REPLACE "\n" ";" cases "${cases}")
+  foreach(id IN LISTS cases)
+    message(STATUS "Checking ${id}")
+    execute_process(COMMAND "${suite}" --case "${id}" RESULT_VARIABLE status)
+    if(status STREQUAL "77")
+      message(FATAL_ERROR "${id} skipped. GPU qualification requires all cases to run.")
+    elseif(NOT status STREQUAL "0")
+      message(FATAL_ERROR "${id} failed (${status})")
+    endif()
+  endforeach()
+endforeach()
