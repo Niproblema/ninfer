@@ -200,6 +200,20 @@ void topk_sigmoid_route(const Tensor& x, const SigmoidRouteProfile&, const Weigh
                         const Tensor& correction_bias, ExpertRoutes& routes, MoeTokenValidity,
                         MemoryArena&, CudaExecutionView);
 
+// Non-gated clamped squared-ReLU. For BF16 x[H,T], write BF16 y[H,T] = w2*a,
+// where a = BF16(relu(c * tanh(BF16(w1*x)/c))^2), c positive and finite.
+// w1[I,H] and w2[H,I] use MXFP8 with row-wise K32 scales. Disjoint 16-byte
+// aligned tensors, FP32 reductions, caller workspace and stream.
+struct ClampedRelu2Profile {
+    int hidden, intermediate;
+    float clamp_scale;
+};
+
+[[nodiscard]] std::size_t clamped_relu2_workspace_capacity_bytes(
+    const ClampedRelu2Profile&, int min_tokens, int max_tokens);
+void clamped_relu2(const Tensor& x, const ClampedRelu2Profile&, const Weight& w1,
+                   const Weight& w2, Tensor& y, MemoryArena&, CudaExecutionView);
+
 // Latent MoE boundaries. Both projections consume the same normalized BF16 shortcut
 // x[H,T]. Publish BF16 latent[L,T] = down*x and I32/FP32 routes[K,T]. Rank experts by
 // sigmoid(gate*x) + FP32 bias[E], breaking ties by lower ID. Coefficients use the

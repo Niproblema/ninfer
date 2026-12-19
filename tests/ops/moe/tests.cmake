@@ -118,3 +118,5 @@ ninfer_add_moe_primitive_suite(routed_relu2 test_routed_relu2.cpp mxfp4
   planning resident-decode indexed-graph)
 ninfer_add_moe_primitive_suite(latent_moe test_latent.cpp latent
   planning decode-graph small prefill)
+ninfer_add_moe_primitive_suite(clamped_relu2 test_clamped_relu2.cpp relu2
+  planning shared-decode dense-decode dense-small shared-prefill dense-prefill)
