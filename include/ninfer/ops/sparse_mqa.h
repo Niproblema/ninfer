@@ -7,8 +7,8 @@ namespace ninfer::ops {
 // One contiguous sequence. Pack BF16 index vectors [128,N] (normalized keys
 // or flattened query heads) into U8 [132,N], and BF16 K,V [256,N] into U8
 // [528,N]. Each row holds E4M3FN codes in input order then FP32 scales per
-// 128 values, rounding max(absmax,floor)/448 upward to a power of two.
-// Floors are 1e-10 for the index and zero for KV. Zero-scale groups decode to zero.
+// 128 values. Round absmax/448 up to a normal FP32 power of two for
+// nonzero groups. All-zero groups use a zero scale and decode to zero.
 void pack_sparse_index(const Tensor& x, Tensor& packed, CudaExecutionView);
 void pack_sparse_kv(const Tensor& k, const Tensor& v, Tensor& packed, CudaExecutionView);
 

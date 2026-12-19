@@ -135,6 +135,14 @@ int main(int argc, char** argv) {
     bad["dsa"]["match_nope"] = false;
     reject(bad);
     bad = fixture();
+    for (const auto* key :
+         {"fp8_indexer_q_amax_floor", "fp8_indexer_k_amax_floor", "fp8_kv_cache_scale_floor"}) {
+        bad["dsa"][key] = 0.0;
+        (void)parse_config(bad);
+        bad["dsa"][key] = 1.e-10;
+        reject(bad);
+        bad = fixture();
+    }
     bad["dsa"].erase("fp8_indexer");
     reject(bad);
     return 0;

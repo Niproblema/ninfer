@@ -51,6 +51,10 @@ Config parse_config(const Json& text) try {
                {"fp8_indexer", true},
                {"fp8_kv_cache", true},
                {"ssmax_scaling", false}});
+    for (const auto* key :
+         {"fp8_indexer_q_amax_floor", "fp8_indexer_k_amax_floor", "fp8_kv_cache_scale_floor"})
+        if (d.contains(key) && !d.at(key).is_null() && d.at(key) != 0)
+            throw ArtifactError(std::string("Mistral 5: unsupported ") + key);
     const auto& m = text.at("moe");
     expect(m, {{"num_experts", 512},
                {"num_experts_per_tok", 10},

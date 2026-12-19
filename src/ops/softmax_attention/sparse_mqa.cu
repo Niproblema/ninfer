@@ -13,9 +13,7 @@ using Byte        = std::uint8_t;
 constexpr int top = 2048, D = 256, heads = 16, chunk = 16, threads = 256;
 constexpr auto name = "sparse_mqa";
 
-int scored_tokens(int tokens, int context) {
-    return std::clamp(context - top, 0, tokens);
-}
+int scored_tokens(int tokens, int context) { return std::clamp(context - top, 0, tokens); }
 
 struct Operands {
     Device device;
@@ -55,19 +53,21 @@ __global__ void pack(const B* x, const B* v, Row<G>* rows, int n) {
     if (row >= n) return;
     const B* src =
         (group >= 2 ? v : x) + std::size_t(row) * (G == 1 ? 128 : 256) + (group % 2) * 128;
-    float values[4], amax = G == 1 ? 1.e-10F : 0.F;
+    float values[4], amax = 0.F;
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
         values[i] = float(src[lane + 32 * i]);
         amax      = fmaxf(amax, fabsf(values[i]));
     }
-    amax             = common::warp_max(amax);
-    const auto quant = common::fp8_ue8m0_scale(amax);
+    amax = common::warp_max(amax);
+    // Packed rows store FP32 scales. Round a positive subnormal quotient
+    // up to the smallest normal power of two, even below the UE8M0 range.
+    const auto quant = common::fp8_ue8m0_scale(fmaxf(amax, 448.F * 0x1p-126F));
     if (!lane) rows[row].scale[group] = amax == 0 ? 0.F : common::ue8m0_to_float(quant.scale);
 #pragma unroll
     for (int i = 0; i < 4; ++i)
         rows[row].codes[group * 128 + lane + 32 * i] =
-            common::fp8_quant_code(values[i], quant.inverse_scale);
+            common::fp8_quant_code(values[i], amax == 0 ? 0.F : quant.inverse_scale);
 }
 
 __global__ void score(const Row<1>* q, const Row<1>* keys, const B* weights, unsigned* scores,

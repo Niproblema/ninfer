@@ -34,9 +34,10 @@ std::vector<Byte> pack_ref(std::vector<float>& x, std::vector<float>* v = nullpt
     for (int r = 0; r < n; ++r)
         for (int g = 0; g < groups; ++g) {
             auto* src  = (g < 2 ? x.data() : v->data()) + r * width + (g % 2) * 128;
-            float peak = v ? 0.F : 1.e-10F;
+            float peak = 0.F;
             for (int i = 0; i < 128; ++i) peak = std::max(peak, std::abs(src[i]));
-            const float scale = peak ? std::exp2(std::ceil(std::log2(double(peak) / 448.))) : 0.F;
+            const float scale =
+                peak ? std::exp2(std::max(-126., std::ceil(std::log2(double(peak) / 448.)))) : 0.F;
             std::memcpy(bytes.data() + r * stride + groups * 128 + 4 * g, &scale, 4);
             for (int i = 0; i < 128; ++i) {
                 const auto code =
@@ -46,6 +47,31 @@ std::vector<Byte> pack_ref(std::vector<float>& x, std::vector<float>* v = nullpt
             }
         }
     return bytes;
+}
+
+int scale_edges() {
+    if (cuda_unavailable()) throw OpTestSkip("no usable CUDA device");
+    auto& ctx       = cuda_environment().context;
+    const auto exec = ctx.execution_view();
+    std::vector<float> rows(4 * 128);
+    rows[128]              = -0x1p-50F;
+    rows[256]              = 0x1p-122F;
+    rows[384]              = 448.F * 0x1p-60F;
+    auto input             = to_device_bf16(rows);
+    auto kv                = rows;
+    const auto index_bytes = pack_ref(rows);
+    auto values            = kv;
+    const auto kv_bytes    = pack_ref(kv, &values);
+    GuardedDeviceBuffer index(index_bytes.size()), cache(kv_bytes.size());
+    Tensor ix(index.span(), DType::U8, {132, 4}), dst(cache.span(), DType::U8, {528, 2});
+    const Tensor x(input.span(), DType::BF16, {D, 2});
+    pack_sparse_index(x.view({128, 4}), ix, exec);
+    pack_sparse_kv(x, x, dst, exec);
+    ctx.synchronize();
+    if (from_device<Byte>(index.data(), index_bytes.size()) != index_bytes ||
+        from_device<Byte>(cache.data(), kv_bytes.size()) != kv_bytes)
+        throw std::runtime_error("incorrect zero or tiny sparse FP8 group");
+    return index.verify_guards("index") + cache.verify_guards("kv");
 }
 
 std::vector<int> select_ref(int t, int n, const std::vector<float>& iq,
@@ -161,6 +187,7 @@ int main(int argc, char** argv) {
     using namespace ninfer::test;
     OpSuite suite(false);
     suite.add("sparse/planning", planning);
+    suite.add("sparse/scale_edges", scale_edges);
     suite.add("sparse/short", [] { return run(5, 5); });
     suite.add("sparse/decode", [] { return run(1, 4099); }, {{"execution", "graph"}});
     suite.add("sparse/boundary", [] { return run(19, 2065); });

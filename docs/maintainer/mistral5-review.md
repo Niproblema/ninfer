@@ -195,3 +195,20 @@ decode through a CUDA graph with the original mathematical references.
 They also reject short and overlapping images. Four attention cases passed
 with the adapter, including the 2,048-token transition. The session still
 needs to own prefix identity, commit, pause, failure recovery and reclamation.
+
+## Sparse FP8 scale review
+
+The [indexer defaults](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia/indexer.py#L55-L56)
+give Q and K an amax floor of 1e-10. However, the
+[configuration reader](https://github.com/mistral/Mistral5-NemoChonk-Preview/blob/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/transformers_utils/configs/mistral.py#L607-L615)
+explicitly supplies zero for absent or null floors. This checkpoint omits
+all three settings. Its effective Q, K and KV floors are therefore zero.
+Reject unsupported nonzero overrides. This is specific to the sparse cache
+contract and leaves the common MXFP8 quantizer unchanged.
+
+Store a zero scale for all-zero groups. The smallest positive normal
+power-of-two FP32 scale is 2^-126. The new byte-level test covers zero,
+tiny signed input, the normal scale limit and a rounding boundary using the
+independent host codec. All five sparse cases passed with the adapter.
+Seven text cases passed, including the fixed-cache paths. The original
+selection and numerical tolerances are unchanged.
