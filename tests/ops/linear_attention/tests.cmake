@@ -17,3 +17,7 @@ ninfer_add_op_test(ninfer_causal_conv1d_silu_test
 include("${CMAKE_CURRENT_LIST_DIR}/gated_delta_net/tests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/gated_delta_net/control/tests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/gated_delta_net/input_conv/tests.cmake")
+
+ninfer_add_op_test(ninfer_delta_product_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/gated_delta_product.cpp"
+  LIBRARIES ninfer_delta_product ninfer_core)

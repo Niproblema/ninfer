@@ -18,3 +18,12 @@ ninfer_add_op_test(ninfer_softmax_attention_test
 include("${CMAKE_CURRENT_LIST_DIR}/qsa/tests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/kpool_mla/tests.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/relative/tests.cmake")
+
+add_executable(ninfer_sparse_mqa_test "${CMAKE_CURRENT_LIST_DIR}/sparse_mqa.cpp")
+ninfer_test_includes(ninfer_sparse_mqa_test)
+ninfer_op_oracle_options(ninfer_sparse_mqa_test)
+target_link_libraries(ninfer_sparse_mqa_test PRIVATE ninfer_sparse_mqa ninfer_core ninfer_op_test_support)
+foreach(case IN ITEMS planning short decode boundary)
+  add_test(NAME ninfer_sparse_mqa_${case} COMMAND ninfer_sparse_mqa_test --case sparse/${case})
+  ninfer_set_op_test_properties(ninfer_sparse_mqa_${case} 1 "")
+endforeach()
