@@ -962,6 +962,14 @@ def mistral5_nano(model, recipe, sources):
     """Preserve routed MXFP4 planes and use the checkpoint's MXFP8 calibration."""
     if model.config.get("architectures") != ["MistralLarge5ForCausalLM"]:
         raise ValueError("mistral5_nano requires a Mistral 5 text checkpoint")
+    # The A8 permission below comes from the checkpoint's own activation declaration.
+    quant = model.config.get("quantization") or {}
+    if (
+        quant.get("qformat_act"),
+        quant.get("qscheme_act"),
+        quant.get("qdynamic_act"),
+    ) != ("fp8_e4m3", "BLOCK", True):
+        raise ValueError("mistral5_nano requires dynamic block FP8 activations")
     for name, parameter in model.parameters.items():
         fmt = parameter.source.encoding()
         if fmt == "mxfp8":

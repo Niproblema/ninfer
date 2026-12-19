@@ -44,6 +44,9 @@ def checkpoint(root):
         "converted": {"PackMxfp4RoutedExperts": True},
         "quantization": {
             "qformat_weight": "fp8_e4m3",
+            "qformat_act": "fp8_e4m3",
+            "qscheme_act": "BLOCK",
+            "qdynamic_act": True,
             "block_size_in": 32,
             "block_size_out": 1,
             "use_ue8m0_for_qscales": True,
@@ -133,6 +136,27 @@ def test_text_import(tmp_path):
         q, s = decode_mxfp8_words(artifact.read_object(ref), (32, 32))
         assert (q.view(torch.float8_e4m3fn).float() == 3).all()
         assert (s == 126).all()
+
+
+def test_reject_undeclared_activation_format(tmp_path):
+    checkpoint(tmp_path)
+    params = tmp_path / "params.json"
+    cfg = json.loads(params.read_text())
+    cfg["quantization"]["qdynamic_act"] = False
+    params.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="dynamic block FP8 activations"):
+        main(
+            [
+                "--model",
+                str(tmp_path),
+                "--recipe",
+                "mistral5_nano",
+                "--device",
+                "cpu",
+                "--out",
+                str(tmp_path / "text.ninfer"),
+            ]
+        )
 
 
 def test_reject_incomplete_text(tmp_path):
