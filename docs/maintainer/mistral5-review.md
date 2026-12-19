@@ -359,3 +359,22 @@ device and 48 GiB host offer, 8,192-token context and 1,024-token chunk
 selected 12 banks, 236 head columns, 31,374,448,128 device bytes and
 27,380,666,372 host bytes. These are planned buffers, excluding driver
 overhead, tokenizer objects and transient loading allocations.
+
+## Score session and rank execution
+
+Use the shared causal scoring core and local executor. Scoring needs one
+live sequence and no speculative decisions, so it has a small session of
+its own. This leaves shared generation session extraction open. The
+session owns the token vector until completion. Each submission borrows a
+window through start, copies the IDs into pinned staging and advances
+only after the matching result, commit and retirement. The first ticket
+identifies the whole job. A fresh job clears recurrent state and convolution
+history. Sparse reads see only the live prefix. A discard invalidates the
+sequence. The program and its buffers drain before the shard is released.
+
+The standalone host test `ninfer_mistral5_session_test` passed. A scripted
+rank checks every legal first target in a nine-ID sequence across windows
+of three columns, busy rejection, a stale commit receipt and failure
+cleanup. The rank program compiles. GPU execution through the Engine
+requires separate validation. The frontend loads embedded Tekken data
+and treats raw text literally. Chat inputs remain unsupported.

@@ -47,3 +47,6 @@ add_custom_target(ninfer_mistral5_text_check
 add_executable(ninfer_mistral5_probe "${CMAKE_CURRENT_LIST_DIR}/probe.cpp")
 ninfer_test_includes(ninfer_mistral5_probe)
 target_link_libraries(ninfer_mistral5_probe PRIVATE ninfer_model_execution)
+ninfer_add_test(ninfer_mistral5_session_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/session.cpp"
+  LIBRARIES ninfer_model_control)
