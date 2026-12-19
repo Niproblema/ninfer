@@ -334,6 +334,7 @@ def import_encoded(request: PrepareRequest) -> PreparedMethod:
         not in (
             "nvfp4",
             "nvfp4_mul",
+            "mxfp4",
             "mxfp8",
             "fp8_e4m3fn_row_bf16",
             "fp8_e4m3fn_block128x128_bf16",

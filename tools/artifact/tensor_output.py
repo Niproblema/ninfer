@@ -13,6 +13,7 @@ from .codecs.direct import encode_direct
 from .codecs.fp8_block import validate_fp8_block_words
 from .codecs.fp8_row import encode_fp8_row_scaled
 from .codecs.nvfp4 import matrix_scale_words, swizzle_nvfp4_scales
+from .codecs.mxfp4 import validate_mxfp4_scales
 from .codecs.mxfp8 import validate_mxfp8_words
 from .codecs._tensor_bytes import _exact_uint8_matrix
 from .codecs.nf4 import divisor_word, nf4_rows
@@ -23,6 +24,7 @@ from .formats import (
     Fp8BlockFormat,
     Fp8RowFormat,
     Nvfp4Format,
+    Mxfp4Format,
     Mxfp8Format,
     Nf4Format,
     QuantFormat,
@@ -92,7 +94,7 @@ class TensorOutput:
         elif isinstance(self.format, Fp8BlockFormat):
             g = fp8_block_geometry(self.format, obj.shape)
             gaps = ((g.code_plane_bytes, g.scale_plane_offset),)
-        elif isinstance(self.format, Mxfp8Format):
+        elif isinstance(self.format, (Mxfp4Format, Mxfp8Format)):
             g = row_group_scale_geometry(self.format, obj.shape)
             gaps = ((g.code_plane_bytes, g.scale_plane_offset),)
         elif isinstance(self.format, Nvfp4Format):
@@ -190,12 +192,18 @@ class TensorOutput:
                 + parent_row // 128 * g.scale_columns * self.format.scale_bytes,
                 memoryview(s.view(torch.uint8).numpy()).cast("B"),
             )
-        elif isinstance(self.format, Mxfp8Format):
+        elif isinstance(self.format, (Mxfp4Format, Mxfp8Format)):
             g = row_group_scale_geometry(self.format, obj.shape)
-            q = _exact_uint8_matrix(codes, (rows, k), "MXFP8 codes")
-            s = _exact_uint8_matrix(scales, (rows, g.groups_per_row), "MXFP8 scales")
-            validate_mxfp8_words(q, s)
-            self.write_bytes(parent_row * k, memoryview(q.numpy()).cast("B"))
+            packed = isinstance(self.format, Mxfp4Format)
+            width = k // 2 if packed else k
+            name = self.format.name.upper()
+            q = _exact_uint8_matrix(codes, (rows, width), f"{name} codes")
+            s = _exact_uint8_matrix(scales, (rows, g.groups_per_row), f"{name} scales")
+            if packed:
+                validate_mxfp4_scales(s)
+            else:
+                validate_mxfp8_words(q, s)
+            self.write_bytes(parent_row * width, memoryview(q.numpy()).cast("B"))
             self.write_bytes(
                 g.scale_plane_offset + parent_row * g.groups_per_row,
                 memoryview(s.numpy()).cast("B"),

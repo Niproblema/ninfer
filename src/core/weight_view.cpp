@@ -224,14 +224,14 @@ WeightStorageGeometry weight_storage_geometry(QType format, QuantLayout layout,
         out.code_bytes         = out.elements;
         out.scale_offset       = aligned(out.code_bytes, 256);
     } else if (layout == QuantLayout::RowGroupScale) {
-        if (format != QType::MXFP8 || k % 32) {
-            throw std::invalid_argument("MXFP8 requires K%32=0");
+        if ((format != QType::MXFP8 && format != QType::MXFP4) || k % 32) {
+            throw std::invalid_argument("RowGroupScale requires MXFP4 or MXFP8 and K%32=0");
         }
         out.group_size         = 32;
-        out.code_bytes_per_row = k;
+        out.code_bytes_per_row = format == QType::MXFP4 ? k / 2 : k;
         out.scale_row_bytes    = k / 32;
         out.scale_word_bytes   = 1;
-        out.code_bytes         = out.elements;
+        out.code_bytes         = format == QType::MXFP4 ? out.elements / 2 : out.elements;
         out.scale_offset       = aligned(out.code_bytes, 256);
     } else if (fp8_block) {
         const auto block = layout == QuantLayout::BlockScaleM64K64 ? 64U : 128U;

@@ -38,6 +38,14 @@ class Nvfp4Format:
 
 
 @dataclass(frozen=True, slots=True)
+class Mxfp4Format:
+    """Packed E2M1 with one UE8M0 multiplier per K32 group."""
+
+    name: str
+    group_size: int = 32
+
+
+@dataclass(frozen=True, slots=True)
 class Mxfp8Format:
     """E4M3FN weights with a UE8M0 multiplier for each K32 group."""
 
@@ -78,6 +86,7 @@ NumericFormat: TypeAlias = (
     DirectFormat
     | QuantFormat
     | Nvfp4Format
+    | Mxfp4Format
     | Mxfp8Format
     | Fp8RowFormat
     | Fp8BlockFormat
@@ -95,6 +104,7 @@ Q6_G64_FP16 = QuantFormat("q6_g64_fp16", 6, 64, -32, 31)
 Q8_G32_FP16 = QuantFormat("q8_g32_fp16", 8, 32, -128, 127)
 NVFP4 = Nvfp4Format("nvfp4", 16)
 NVFP4_MUL = Nvfp4Format("nvfp4_mul", 16, "multiply")
+MXFP4 = Mxfp4Format("mxfp4")
 MXFP8 = Mxfp8Format("mxfp8")
 FP8_E4M3FN_ROW_BF16 = Fp8RowFormat("fp8_e4m3fn_row_bf16")
 FP8_E4M3FN_BLOCK128X128_BF16 = Fp8BlockFormat("fp8_e4m3fn_block128x128_bf16")
@@ -144,6 +154,7 @@ NUMERIC_FORMATS = MappingProxyType(
         **DIRECT_FORMATS,
         **QUANT_FORMATS,
         **NVFP4_FORMATS,
+        MXFP4.name: MXFP4,
         **MXFP8_FORMATS,
         **FP8_ROW_FORMATS,
         **FP8_BLOCK_FORMATS,
@@ -230,6 +241,7 @@ __all__ = [
     "Q8_G32_FP16",
     "NVFP4",
     "NVFP4_MUL",
+    "MXFP4",
     "MXFP8",
     "FP8_E4M3FN_ROW_BF16",
     "FP8_E4M3FN_BLOCK128X128_BF16",
@@ -249,6 +261,7 @@ __all__ = [
     "DirectFormat",
     "QuantFormat",
     "Nvfp4Format",
+    "Mxfp4Format",
     "Mxfp8Format",
     "Fp8RowFormat",
     "Fp8BlockFormat",

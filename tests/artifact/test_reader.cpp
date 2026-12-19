@@ -144,6 +144,27 @@ void geometry_and_views() {
                                    "out-of-bounds paged row accepted");
 }
 
+void mxfp4_bank() {
+    const std::array<std::uint64_t, 3> shape{2, 3, 64};
+    const auto g = weight_geometry(QType::MXFP4, QuantLayout::RowGroupScale, shape);
+    require(g.code_bytes == 192 && g.scale_offset == 256 && g.scale_bytes == 12 &&
+                g.bytes == 268 && g.group_size == 32,
+            "MXFP4 packed bank geometry differs");
+    std::vector<std::byte> bytes(g.bytes);
+    const WeightParent parent{g, Device::cpu(), bytes.data(), {}};
+    const auto view = native_weight({{2, 64}, {{&parent, 4 * 64, 6 * 64}}});
+    require(view.qdata == bytes.data() + 128 && view.scales == bytes.data() + 264 &&
+                view.scale_dtype == DType::U8 && view.scale_nb[1] == 2 &&
+                weight_scale_offset(g, 5, 1) == 267,
+            "MXFP4 slice lost its packed rows or K32 scales");
+    rejects<std::invalid_argument>(
+        [] {
+            const std::array<std::uint64_t, 2> bad{2, 48};
+            (void)weight_geometry(QType::MXFP4, QuantLayout::RowGroupScale, bad);
+        },
+        "MXFP4 accepted partial K32 groups");
+}
+
 void bank_geometry_and_views() {
     const std::array<std::uint64_t, 3> shape{3, 256, 128};
     const auto geometry =
@@ -243,6 +264,7 @@ int main(int argc, char** argv) {
     try {
         file_set_and_bindings();
         geometry_and_views();
+        mxfp4_bank();
         bank_geometry_and_views();
         invalid_directories();
         // Optional production-writer fixture or explicitly selected real artifact.

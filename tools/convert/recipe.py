@@ -74,7 +74,7 @@ class PreparedRecipe:
 
 
 def default_layout(format: str) -> str:
-    if format == "mxfp8":
+    if format in ("mxfp4", "mxfp8"):
         return "row_group_scale_v1"
     kind = get_format(format)
     if isinstance(kind, DirectFormat):
