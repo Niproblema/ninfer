@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .model import Model, Parameter
-from .sources.logical import bank_source
+from .sources.logical import bank_source, transpose_source
 from .sources.mistral5 import scaled_projection
 from .sources.mxfp4 import mxfp4_source
 from .sources.safetensors import tensor_source
@@ -161,6 +161,10 @@ def build_model(
             if info.shape != shape or info.dtype != dtype:
                 raise ValueError(f"{key}: expected {dtype} {shape}")
             source = tensor_source(base, key, shape)
+            if key.endswith("_conv1d.weight"):
+                # The causal convolution reads contiguous channels at each tap.
+                shape = (shape[1], shape[0])
+                source = transpose_source(source, (1, 0), shape)
             consumed.add(key)
         inputs = ("input",) if fmt.startswith("mx") else ()
         model.add(

@@ -13,6 +13,15 @@ struct ShapeEntry {
 
 constexpr std::array kShapes{
 #if NINFER_TARGET_RTX5090
+    ShapeEntry{4, 3072, select_bf16_k3072},
+    ShapeEntry{24, 3072, select_bf16_k3072},
+    ShapeEntry{72, 3072, select_bf16_k3072},
+    ShapeEntry{128, 3072, select_bf16_k3072},
+    ShapeEntry{1536, 3072, select_bf16_k3072},
+    ShapeEntry{3072, 3072, select_bf16_k3072},
+    ShapeEntry{4608, 3072, select_bf16_k3072},
+    ShapeEntry{9216, 3072, select_bf16_k3072},
+    ShapeEntry{3072, 1536, select_bf16_n3072_k1536},
     ShapeEntry{32, 2304, select_bf16_n32_k2304},
     ShapeEntry{1024, 2304, select_bf16_n1024_k2304},
     ShapeEntry{768, 2304, select_bf16_n768_k2304},

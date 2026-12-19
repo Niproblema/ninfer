@@ -672,6 +672,16 @@ void run_bf16(Suite& suite) {
     run_hidden_projection(suite);
     for (const auto& shape : kNewGeometries) { run_new_bf16_geometry(suite, shape); }
 #if NINFER_TARGET_RTX5090
+    {
+        using namespace ninfer::test::linear;
+        const std::array calls{Invocation{1}, Invocation{2}, Invocation{16}, Invocation{17},
+                               Invocation{33, CallForm::Policy, ops::LinearPolicy::A16Only, true}};
+        for (int n : {4, 24, 72, 128, 1536, 3072, 4608, 9216})
+            add_shape(suite, QType::BF16, ActivationRecipe::Hashed, make_bf16_weight,
+                      {n, 3072, 733U, Comparison::Sampled, true, calls});
+        add_shape(suite, QType::BF16, ActivationRecipe::Hashed, make_bf16_weight,
+                  {3072, 1536, 739U, Comparison::Sampled, true, calls});
+    }
     run_inkling_bf16_projection(suite, 3072, 1024,
                                 {2, 17, 49, 81, 145, 193, 337, 449, 561, 673, 785, 897, 1121, 1345,
                                  1569, 1793, 1921, 2017, 2241});

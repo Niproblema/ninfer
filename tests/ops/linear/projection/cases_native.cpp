@@ -30,7 +30,15 @@ quantized_weight::PackedWeight native_four_byte_scales(int n, int k, std::uint32
 } // namespace
 
 void add_native_cases(Suite& suite) {
-#if NINFER_TARGET_SPARK
+#if NINFER_TARGET_RTX5090
+    const std::array calls{Invocation{1, CallForm::A16Convenience}, Invocation{2}, Invocation{16},
+                           Invocation{17}, Invocation{64, CallForm::Policy, ops::LinearPolicy::AllowA8, true}};
+    for (auto [n, k] : {std::pair{256, 3072}, {512, 3072}, {4096, 3072}, {3072, 4096}}) {
+        add_workspace_cases(suite, QType::MXFP8, n, k);
+        add_shape(suite, QType::MXFP8, ActivationRecipe::Hashed, native_weight<QType::MXFP8>,
+                  {n, k, 1471U, Comparison::Sampled, true, calls});
+    }
+#elif NINFER_TARGET_SPARK
     const std::array<Invocation, 6> mx_calls{
         {{1, CallForm::A16Convenience},
          {5, CallForm::Policy, ops::LinearPolicy::AllowA8},

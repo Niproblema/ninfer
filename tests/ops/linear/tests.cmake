@@ -32,9 +32,9 @@ endfunction()
 ninfer_linear_suite(projection
   test.cpp runner.cpp output_scan.cu cases_bf16.cpp cases_q4.cpp cases_q5.cpp cases_q6.cpp cases_q8.cpp
   cases_fp8.cpp cases_nvfp4.cpp cases_bank.cpp cases_native.cpp)
-ninfer_linear_format_tests(projection bf16 q4 q5 q6 q8 fp8 nvfp4)
+ninfer_linear_format_tests(projection bf16 q4 q5 q6 q8 fp8 nvfp4 mxfp8)
 if(NINFER_TARGET STREQUAL "dgx_spark")
-  ninfer_linear_format_tests(projection mxfp8 fp8_block_fp32 nvfp4_mul)
+  ninfer_linear_format_tests(projection fp8_block_fp32 nvfp4_mul)
 endif()
 
 ninfer_linear_suite(split

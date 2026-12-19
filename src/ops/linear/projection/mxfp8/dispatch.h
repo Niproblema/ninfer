@@ -28,6 +28,10 @@ const Mxfp8LinearRoute& select_mxfp8_linear_route(int n, int k, int tokens, Line
 void mxfp8_dispatch(const Tensor&, const Weight&, Tensor&, LinearPolicy, MemoryArena*,
                     cudaStream_t);
 std::size_t mxfp8_linear_workspace_capacity_bytes(int, int, LinearPolicy, int, int);
+extern const Mxfp8LinearShape kMxfp8N256K3072;
+extern const Mxfp8LinearShape kMxfp8N512K3072;
+extern const Mxfp8LinearShape kMxfp8N4096K3072;
+extern const Mxfp8LinearShape kMxfp8N3072K4096;
 extern const Mxfp8LinearShape kMxfp8N12288K4096;
 extern const Mxfp8LinearShape kMxfp8N4096K4096;
 extern const Mxfp8LinearShape kMxfp8N4096K6144;

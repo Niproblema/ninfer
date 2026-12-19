@@ -68,6 +68,10 @@ def checkpoint(root):
             tensors[name] = torch.ones(
                 shape, dtype=torch.bfloat16 if fmt == "bf16" else torch.float32
             )
+    for role, width in (("q", 32), ("k", 96), ("v", 96)):
+        tensors[f"layers.0.attention.{role}_conv1d.weight"] = (
+            torch.arange(width * 4).reshape(width, 4).bfloat16()
+        )
     # These corrections would tie after a BF16 round trip.
     tensors["layers.3.router_biases"] = torch.tensor([0.125, 0.12501], dtype=torch.float32)
     for expert in range(2):
@@ -101,6 +105,11 @@ def test_text_import(tmp_path):
     )
     with Artifact(out) as artifact:
         bindings = artifact.directory.bindings
+        for role, width in (("q", 32), ("k", 96), ("v", 96)):
+            ref = bindings[f"text/layers/0/attention/{role}_conv1d/weight"]["object"]
+            raw = bytearray(artifact.read_object(ref))
+            actual = torch.frombuffer(raw, dtype=torch.bfloat16).reshape(4, width)
+            assert torch.equal(actual, torch.arange(width * 4).reshape(width, 4).bfloat16().T)
         bias = bindings["text/layers/3/router_biases"]["object"]
         assert artifact.read_object(bias) == torch.tensor(
             [0.125, 0.12501], dtype=torch.float32

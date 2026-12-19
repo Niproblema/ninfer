@@ -16,9 +16,13 @@ const Mxfp8LinearShape& shape(int n, int k, LinearPolicy policy) {
         &kMxfp8N640K4096,   &kMxfp8N20480K1536, &kMxfp8N16384K1536, &kMxfp8N4096K16384,
         &kMxfp8N3072K1024,  &kMxfp8N1024K1024,
     };
+#else
+    const Mxfp8LinearShape* shapes[] = {
+        &kMxfp8N256K3072, &kMxfp8N512K3072, &kMxfp8N4096K3072, &kMxfp8N3072K4096,
+    };
+#endif
     for (const auto* shape : shapes)
         if (shape->n == n && shape->k == k) return *shape;
-#endif
     throw std::invalid_argument("mxfp8 linear: unsupported shape");
 }
 } // namespace

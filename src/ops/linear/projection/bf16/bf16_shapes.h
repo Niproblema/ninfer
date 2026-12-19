@@ -3,6 +3,8 @@
 #include "ops/linear/kernels/bf16/bf16_launch.h"
 
 namespace ninfer::ops::detail {
+[[nodiscard]] Bf16Launch select_bf16_k3072(std::int32_t tokens);
+[[nodiscard]] Bf16Launch select_bf16_n3072_k1536(std::int32_t tokens);
 [[nodiscard]] Bf16Launch select_bf16_n2048_k20480(std::int32_t tokens);
 [[nodiscard]] Bf16Launch select_bf16_n3072_k4096(std::int32_t tokens);
 [[nodiscard]] Bf16Launch select_bf16_n12288_k4096(std::int32_t tokens);
