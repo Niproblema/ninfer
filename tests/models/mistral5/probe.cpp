@@ -1,11 +1,16 @@
 #include "models/mistral5/experts.h"
 #include "models/mistral5/text.h"
 #include "models/common/bindings.h"
+#include "ninfer/ops/linear_scores.h"
+#include "ninfer/ops/sampling.h"
+#include "ninfer/ops/target_logprobs.h"
 #include "core/buffer.h"
+#include "core/transfer.h"
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -13,10 +18,11 @@ using namespace ninfer;
 using namespace ninfer::models::mistral5;
 
 // Optional validation of a converted artifact with real weights, outside the Engine.
-// Usage: probe ARTIFACT RESIDENT_BANKS CHUNK GENERATE [--stepwise]
+// Usage: probe ARTIFACT RESIDENT_BANKS CHUNK GENERATE [--stepwise] [--check-head]
 // Each stdin line holds one token sequence. Prints the teacher-forced mean NLL of the
-// line, its greedy continuation, and (--stepwise) the largest hidden difference between
-// chunked prefill and token-by-token execution of the same sequence.
+// line and its greedy continuation from the device FP32 head. --stepwise adds the hidden
+// difference between chunked prefill and token-by-token execution of the same sequence.
+// --check-head compares every device score column with an independent Host readout.
 namespace {
 constexpr int H = 3072, V = 262144;
 using Clock = std::chrono::steady_clock;
@@ -36,13 +42,10 @@ float bf16(std::uint16_t word) {
 struct Readout {
     std::vector<float> table;
 
-    explicit Readout(const std::byte* words) : table(std::size_t(V) * H) {
+    explicit Readout(const std::vector<std::uint16_t>& words) : table(words.size()) {
         parallel([&](int begin, int end) {
-            for (std::size_t i = std::size_t(begin) * H; i < std::size_t(end) * H; ++i) {
-                std::uint16_t word;
-                std::memcpy(&word, words + 2 * i, 2);
-                table[i] = bf16(word);
-            }
+            for (std::size_t i = std::size_t(begin) * H; i < std::size_t(end) * H; ++i)
+                table[i] = bf16(words[i]);
         });
     }
 
@@ -87,14 +90,29 @@ Result score(const std::vector<float>& logits, int target) {
     for (float l : logits) sum += std::exp(double(l) - logits[best]);
     return {best, target < 0 ? 0 : std::log(sum) - (double(logits[target]) - logits[best])};
 }
+
+// Largest disagreement between the device head and the Host readout.
+struct HeadCheck {
+    double score = 0, nll = 0;
+    int columns = 0, argmax = 0;
+};
 } // namespace
 
 int main(int argc, char** argv) try {
     if (argc < 5) return 77;
     const int resident_banks = std::stoi(argv[2]), chunk = std::stoi(argv[3]),
-              generate  = std::stoi(argv[4]);
-    const bool stepwise = argc > 5 && std::string_view(argv[5]) == "--stepwise";
-    auto start          = Clock::now();
+              generate = std::stoi(argv[4]);
+    bool stepwise = false, check_head = false;
+    for (int i = 5; i < argc; ++i) {
+        const std::string_view flag(argv[i]);
+        if (flag == "--stepwise")
+            stepwise = true;
+        else if (flag == "--check-head")
+            check_head = true;
+        else
+            return 77;
+    }
+    auto start = Clock::now();
     artifact::Reader reader(argv[1]);
     const auto config = parse_config(reader.directory().component("text").config);
     artifact::Binder binder(reader);
@@ -105,8 +123,7 @@ int main(int argc, char** argv) try {
     const auto exec = ctx.execution_view();
     std::vector<Device> devices(b.weights.size(), ctx.device());
     std::vector<artifact::HostAccess> access(b.weights.size(), artifact::HostAccess::CpuOnly);
-    devices[ids.output.index] = Device::cpu();
-    int banks                 = 0;
+    int banks = 0;
     for (const auto& block : ids.blocks)
         if (block.ffn && block.ffn->experts && banks++ >= resident_banks)
             for (auto id : {block.ffn->experts->w1, block.ffn->experts->w2}) {
@@ -153,7 +170,14 @@ int main(int argc, char** argv) try {
         sources.push_back(source);
         ++banks;
     }
-    const Readout readout(bound[ids.output.index].view.parts.front().parent->data);
+    std::optional<Readout> readout;
+    if (check_head) {
+        std::vector<std::uint16_t> words(std::size_t(V) * H);
+        copy_bytes({words.data(), words.size() * 2, Device::cpu()},
+                   {weights.output.qdata, words.size() * 2, ctx.device()}, exec);
+        readout.emplace(words);
+    }
+    HeadCheck check;
 
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -169,44 +193,88 @@ int main(int argc, char** argv) try {
         DeviceBuffer scratch(ctx.device(),
                              text_workspace_bytes(config, std::min(chunk, prompt), capacity));
         MemoryArena arena(scratch.span());
+        const int width = std::max(1, std::min(chunk, prompt));
+        DeviceBuffer scores(ctx.device(), std::size_t(V) * width * sizeof(float)),
+            keys(ctx.device(), width * sizeof(std::int64_t)),
+            targets(ctx.device(), width * sizeof(int)),
+            logprobs(ctx.device(), width * sizeof(float)),
+            head_scratch(ctx.device(), std::max<std::size_t>(
+                                           256, ops::vocabulary_candidates_workspace_capacity_bytes(
+                                                    V, width, 1)));
+        MemoryArena head_arena(head_scratch.span());
         std::vector<std::uint16_t> words;
-        std::vector<float> hidden;
+        std::vector<float> hidden, nlls;
+        std::vector<int> best;
+        double model_seconds = 0;
+        // Hidden columns, then the production head: FP32 scores, greedy candidates and the
+        // log-probability of each next token. The last column has no target and scores token 0.
         auto run = [&](int prefix, int t) {
             DeviceBuffer in_ids(ctx.device(), t * sizeof(int)),
                 out(ctx.device(), std::size_t(H) * t * 2);
             in_ids.copy_from_host(tokens.data() + prefix, in_ids.size());
+            std::vector<int> wanted(t, 0);
+            for (int i = 0; i < t && prefix + i + 1 < int(tokens.size()); ++i)
+                wanted[i] = tokens[prefix + i + 1];
+            targets.copy_from_host(wanted.data(), t * sizeof(int));
             Tensor id_tensor(in_ids.span(), DType::I32, {t});
             Tensor out_tensor(out.span(), DType::BF16, {H, t});
+            Tensor score_tensor(scores.span(), DType::FP32, {V, t});
+            Tensor key_tensor(keys.span(), DType::I64, {1, t, 1});
+            Tensor target_tensor(targets.span(), DType::I32, {t});
+            Tensor logprob_tensor(logprobs.span(), DType::FP32, {t});
+            const auto s = Clock::now();
             text_hidden(config, weights, schedule, layout, state.span(), prefix, id_tensor,
                         out_tensor, arena, exec);
+            ops::linear_scores(out_tensor, weights.output, score_tensor, exec);
+            ops::vocabulary_candidates(score_tensor.view({V, t, 1}), 0, V, nullptr, {}, {},
+                                       ops::CandidateFormat::Keys, key_tensor, head_arena, exec);
+            ops::target_logprobs(score_tensor, target_tensor, V, logprob_tensor, exec);
             ctx.synchronize();
+            model_seconds += seconds(s);
             words.resize(std::size_t(H) * t);
             out.copy_to_host(words.data(), out.size());
             hidden.resize(words.size());
             for (std::size_t i = 0; i < words.size(); ++i) hidden[i] = bf16(words[i]);
+            std::vector<std::uint64_t> key(t);
+            std::vector<float> logprob(t);
+            keys.copy_to_host(key.data(), t * sizeof(std::uint64_t));
+            logprobs.copy_to_host(logprob.data(), t * sizeof(float));
+            best.resize(t);
+            nlls.resize(t);
+            for (int i = 0; i < t; ++i) {
+                best[i] = int(UINT32_MAX - std::uint32_t(key[i]));
+                nlls[i] = -logprob[i];
+            }
+            if (!readout) return;
+            std::vector<float> device_scores(std::size_t(V) * t);
+            scores.copy_to_host(device_scores.data(), device_scores.size() * sizeof(float));
+            for (int i = 0; i < t; ++i) {
+                const auto host  = readout->logits(hidden.data() + std::size_t(i) * H);
+                const auto* mine = device_scores.data() + std::size_t(i) * V;
+                for (int v = 0; v < V; ++v)
+                    check.score = std::max(check.score, double(std::abs(host[v] - mine[v])));
+                const auto r = score(host, wanted[i]);
+                check.nll    = std::max(check.nll, std::abs(r.nll - nlls[i]));
+                check.argmax += r.best != best[i];
+                ++check.columns;
+            }
         };
 
         state.fill();
         std::vector<float> reference;
         double nll = 0;
         int next = -1, correct = 0;
-        start                = Clock::now();
-        double model_seconds = 0;
         for (int prefix = 0; prefix < prompt; prefix += chunk) {
-            const int t  = std::min(chunk, prompt - prefix);
-            const auto s = Clock::now();
+            const int t = std::min(chunk, prompt - prefix);
             run(prefix, t);
-            model_seconds += seconds(s);
             reference.insert(reference.end(), hidden.begin(), hidden.end());
             for (int i = 0; i < t; ++i) {
                 const int position = prefix + i;
-                if (position + 1 < prompt || generate) {
-                    const auto r = score(readout.logits(hidden.data() + std::size_t(i) * H),
-                                         position + 1 < prompt ? tokens[position + 1] : -1);
-                    nll += r.nll;
-                    correct += position + 1 < prompt && r.best == tokens[position + 1];
-                    next = r.best;
+                if (position + 1 < prompt) {
+                    nll += nlls[i];
+                    correct += best[i] == tokens[position + 1];
                 }
+                next = best[i];
             }
         }
         std::cout << "tokens " << prompt << " prefill " << model_seconds << " s";
@@ -217,17 +285,15 @@ int main(int argc, char** argv) try {
 
         if (generate) {
             std::cout << "generated";
-            double decode_seconds = 0;
-            const auto uploaded   = schedule.uploaded_bytes();
+            model_seconds       = 0;
+            const auto uploaded = schedule.uploaded_bytes();
             for (int i = 0; i < generate; ++i) {
                 tokens.push_back(next);
                 std::cout << ' ' << next << std::flush;
-                const auto s = Clock::now();
                 run(prompt + i, 1);
-                decode_seconds += seconds(s);
-                next = score(readout.logits(hidden.data()), -1).best;
+                next = best[0];
             }
-            std::cout << "\ndecode " << decode_seconds / generate * 1.e3 << " ms/token, uploaded "
+            std::cout << "\ndecode " << model_seconds / generate * 1.e3 << " ms/token, uploaded "
                       << (schedule.uploaded_bytes() - uploaded) / 1.e6 / generate << " MB/token\n";
         }
         if (stepwise) {
@@ -244,8 +310,7 @@ int main(int argc, char** argv) try {
                 error += e;
                 power += p;
                 worst = std::max(worst, std::sqrt(e / p));
-                if (i + 1 < prompt)
-                    step_nll += score(readout.logits(hidden.data()), tokens[i + 1]).nll;
+                if (i + 1 < prompt) step_nll += nlls[0];
             }
             std::cout << "stepwise relative RMS difference " << std::sqrt(error / power)
                       << " worst token " << worst;
@@ -253,6 +318,10 @@ int main(int argc, char** argv) try {
             std::cout << "\n";
         }
     }
+    if (check.columns)
+        std::cout << "head check over " << check.columns << " columns: largest score difference "
+                  << check.score << ", largest NLL difference " << check.nll
+                  << ", argmax mismatches " << check.argmax << "\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "probe: " << e.what() << "\n";

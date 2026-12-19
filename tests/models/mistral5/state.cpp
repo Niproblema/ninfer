@@ -15,6 +15,7 @@ artifact::Json fixture() {
         "max_position_embeddings":1048576,"nope":"nope","ssmax_scaling":false,
         "layer_naming_convention":"megatron","ffn_type":"squared_relu","norm_eps":1e-5,
         "squared_relu_tanh_clamp_scale":16,"vocab_size":262144,"tied_embeddings":false,
+        "unemb_logits_in_fp32":true,
         "n_layers":7,"hybrid_layer_pattern":"M-M*EME",
         "gdp":{"n_qk_heads":24,"n_v_heads":24,"qk_head_dim":128,"v_head_dim":64,
                "num_householder":3,"conv_kernel_size":4,"output_gate":"mamba2",

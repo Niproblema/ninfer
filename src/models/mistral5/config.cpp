@@ -31,6 +31,7 @@ Config parse_config(const Json& text) try {
                   {"layer_naming_convention", "megatron"},
                   {"ffn_type", "squared_relu"},
                   {"tied_embeddings", false},
+                  {"unemb_logits_in_fp32", true},
                   {"vocab_size", 262144}});
     const auto& g = text.at("gdp");
     expect(g, {{"n_qk_heads", 24},
