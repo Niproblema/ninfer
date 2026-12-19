@@ -432,3 +432,107 @@ without imposing cross-shape equality. Final counters reported five jobs,
 were 29,382,802,432 device bytes and 29,091,908,612 host bytes. Expert
 upload traffic totaled 11,273,699,328 bytes across these jobs. These are
 allocation and traffic counters. Peak VRAM and throughput remain unmeasured.
+
+## Takeover review at `be60a303`
+
+A second reviewer took the branch back at `be60a303`. This section records
+what was independently rerun, what the review covered, and what it did not.
+Usage limits stopped the review early. Treat the uncovered areas as unreviewed.
+
+### Independent rerun
+
+All targets were rebuilt in the existing Release tree at `be60a303` and run
+once, serially. Device suites used the diagnostic adapter, so they exercise
+kernels but do not qualify the driver. No case was skipped.
+
+| Suite | Result |
+| --- | --- |
+| `ninfer_mistral5_state_test`, `ninfer_mistral5_session_test`, `ninfer_qwen4_loading_test` | pass |
+| `ninfer_mistral5_bindings_test` on `nano-text.ninfer` | pass: 40 blocks, 1,112 parameters, 160 uses, 28 banks |
+| Delta product, sparse MQA, wide residual, clamped ReLU², latent MoE, routed ReLU² | 2, 5, 1, 6, 4, 3 cases pass |
+| Projected attention, text | 4 and 7 cases pass |
+| Linear scores, sampling, reduction | 13, 244 and 38 cases pass |
+| Python converter and MXFP4 subset | 16 tests pass |
+| `ninfer_mistral5_engine_test` with `NINFER_VRAM_BUDGET_MIB=28672` | five jobs, values identical to the table above to all printed digits; planned 29,382,802,432 device and 29,091,908,612 host bytes; 11,273,699,328 bytes uploaded |
+
+The counts match the verification ledger. The earlier head check at
+`2ac94ec5` (198 columns on real weights, largest logit difference 1.2e-4,
+no argmax mismatch against the CPU readout) was not repeated at this tip.
+
+### Chunked versus single-token divergence, second trace
+
+An independent trace captured at `2ac94ec5` (the same 108 IDs, ten resident
+banks, chunk 64) recorded the streams after every block, each mixer output,
+and each expert layer's route IDs and coefficients for both runs.
+
+* Block 3 changed its top-ten set on 12 of 108 tokens. This matches item 2
+  above. Later expert blocks changed 5 to 21 of 108.
+* Relative RMS of the streams grows gradually from 0.002 after block 0 to
+  about 0.04 after block 38.
+* At block 39 the mixer output differs by 0.61 relative RMS over all
+  tokens. This is the complete mixer output, a different tensor from the
+  0.47 quoted in item 3. The difference is not spread out: the median
+  per-token difference is 0.022 to 0.025, and two tokens exceed 0.5, IDs at
+  positions 83 and 106. Each is the last word before a sentence-ending
+  period. Their outputs keep the same norm (ratio 0.86 to 1.04) while the
+  direction changes (cosine down to 0.17).
+
+Equal norm with a changed direction is what a normalized read produces when
+the value before normalization is close to zero. This is a hypothesis. It
+is consistent with item 3 but not shown by it. To settle it, capture the
+read before RMSNorm at those two positions in both runs and compare its
+magnitude with the normalization epsilon and with the other positions, and
+check the epsilon placement against the vendor implementation. No tolerance
+or ordering change is proposed.
+
+### Review coverage
+
+Seven areas were assigned to independent reviewers on a frozen checkout,
+each followed by an adversarial verifier. One area completed.
+
+| Area | Status |
+| --- | --- |
+| FP32 selection and target log-probabilities (`c5767ee5`) | Reviewed by reading. BF16 path textually unchanged apart from renames; FP32 loads, alignment predicate, signed zero and tie order, barriers and shared memory found correct. One test gap, below. Not adversarially verified. |
+| FP32 head op and its callers | Not reviewed |
+| Block traversal, expert weights, fixed slots, cache sequence | Not reviewed |
+| State snapshots and zero sparse scale floors | Not reviewed |
+| Scoring rank program, session, frontend, `plan_scoring` | Not reviewed |
+| Engine wiring and startup | Not reviewed |
+| Converter, config strictness, probe, record accuracy | Not reviewed |
+
+Test gap: every FP32 case in `tests/ops/sampling/vocabulary.cpp` uses
+`CandidateFormat::Keys` with non-null configs. FP32 logits with
+`configs == nullptr`, and FP32 with `KeysWithLse`, are never executed.
+`models::Vocabulary::propose_greedy` and `sample` use those routes. They
+look correct by inspection. Parameterise `raw_greedy_contract` on the logit
+type and add one FP32 `KeysWithLse` case before generation relies on them.
+
+### Observations to verify
+
+These come from one read-through of `56cd8dfc` and `00d80d31`. None is
+confirmed. Each needs a trace through the code or a test.
+
+1. `ExpertSchedule::finish` loops on `cache_->progress()` and only waits
+   when `waiting_for_uploads` is set. Check the cache contract for a state
+   where neither `required_published` nor `waiting_for_uploads` holds, which
+   would spin.
+2. `RankProgram::start` sets `phase_ = Running` before launching. If
+   `text_hidden` or a head op throws, `ready_` is never recorded. Confirm
+   that the executor always follows with `discard` or `drain`, and that the
+   expert cache use acquired in `finish` cannot leak on that path.
+3. `plan_score_layout` sizes the state for `context - 1` positions and a
+   fresh job clears only `recurrent_bytes`. Confirm that sparse rows left by
+   a longer previous job can never be read by a shorter one, including the
+   index scales, across the 2,048-position transition.
+4. `src/runtime/engine/mistral5_startup.inl` holds model-specific startup
+   (option validation call, budget, load, report assembly) inside the Engine
+   directory, where other models go through the generic prepared startup.
+   Decide the owner before generation adds more to it.
+
+The six unreviewed areas keep the focus questions that the second reviewer
+prepared: head schedule validity for every column count and the library
+target of the TMA unit; the miss-window bound and the replace, prepare,
+acquire, release order including failure paths; restore at an exact length
+followed by decode against uninterrupted execution; first-target and chunk
+boundary offsets and exactly-once scores; every switch over `Architecture`;
+and each factual statement in this record against the code.
