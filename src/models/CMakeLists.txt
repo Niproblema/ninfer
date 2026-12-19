@@ -128,3 +128,8 @@ include(qwen4/session_sources.cmake)
 
 include(glm5next/session_sources.cmake)
 include(inkling2/session_sources.cmake)
+
+if(NINFER_TARGET STREQUAL "rtx5090")
+  target_sources(ninfer_model_loading PRIVATE mistral5/config.cpp mistral5/bindings.cpp mistral5/weights.cpp)
+  target_sources(ninfer_model_execution PRIVATE mistral5/state.cpp mistral5/workspace.cpp mistral5/attention.cpp)
+endif()
