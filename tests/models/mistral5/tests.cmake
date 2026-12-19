@@ -37,3 +37,18 @@ add_custom_target(ninfer_mistral5_attention_check
           $<TARGET_FILE:ninfer_mistral5_attention_test>
   DEPENDS ninfer_mistral5_gpu_check
   USES_TERMINAL VERBATIM)
+
+ninfer_add_op_test(ninfer_mistral5_text_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/text.cpp"
+  LIBRARIES ninfer_model_execution)
+
+add_custom_target(ninfer_mistral5_text_check
+  COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_LIST_DIR}/check_gpu.cmake"
+          $<TARGET_FILE:ninfer_mistral5_text_test>
+  DEPENDS ninfer_mistral5_attention_check
+  USES_TERMINAL VERBATIM)
+
+# Optional real-weight validation of a converted artifact, outside the Engine.
+add_executable(ninfer_mistral5_probe "${CMAKE_CURRENT_LIST_DIR}/probe.cpp")
+ninfer_test_includes(ninfer_mistral5_probe)
+target_link_libraries(ninfer_mistral5_probe PRIVATE ninfer_model_execution)
