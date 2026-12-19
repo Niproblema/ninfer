@@ -46,6 +46,7 @@ Config parse_config(const Json& text) try {
                {"n_heads", 4},
                {"head_dim", 128},
                {"rope_head_dim", 0},
+               {"match_nope", true},
                {"fp8_indexer", true},
                {"fp8_kv_cache", true},
                {"ssmax_scaling", false}});

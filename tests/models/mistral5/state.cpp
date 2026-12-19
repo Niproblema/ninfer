@@ -19,7 +19,7 @@ artifact::Json fixture() {
         "gdp":{"n_qk_heads":24,"n_v_heads":24,"qk_head_dim":128,"v_head_dim":64,
                "num_householder":3,"conv_kernel_size":4,"output_gate":"mamba2",
                "decay":{"activation":"softplus","lower_bound":null}},
-        "dsa":{"topk":2048,"n_heads":4,"head_dim":128,"rope_head_dim":0,"norm_eps":1e-6,
+        "dsa":{"topk":2048,"n_heads":4,"head_dim":128,"rope_head_dim":0,"match_nope":true,"norm_eps":1e-6,
                "ssmax_scaling":false,"fp8_indexer":true,"fp8_kv_cache":true,
                "sharing":"off,off,off,full,off,off,off"},
         "moe":{"num_experts":512,"num_experts_per_tok":10,"num_shared_experts":1,
