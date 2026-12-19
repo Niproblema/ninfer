@@ -1,3 +1,4 @@
+#include "models/registry.h"
 #include "models/mistral5/attention.h"
 #include "models/mistral5/workspace.h"
 #include "ninfer/ops/sparse_mqa.h"
@@ -57,6 +58,14 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    const auto arch =
+        models::resolve_architecture("MistralLarge5ForCausalLM", "mistral_large5_text");
+    require(arch == models::Architecture::MistralLarge5 &&
+            models::architecture_name(arch) == "MistralLarge5ForCausalLM");
+    try {
+        (void)models::resolve_architecture("MistralLarge5ForCausalLM", "inkling2_text");
+        return 1;
+    } catch (const std::invalid_argument&) {}
     const auto c = parse_config(fixture());
     require(c.blocks.size() == 4 && c.blocks[0].ffn_index() == 1 &&
             c.blocks[1].ffn == FeedForward::None && c.blocks[2].mixer == Mixer::Sparse &&

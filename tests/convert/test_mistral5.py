@@ -107,6 +107,9 @@ def test_text_import(tmp_path):
         ]
     )
     with Artifact(out) as artifact:
+        config = artifact.directory.components["text"]["config"]
+        assert config["architectures"] == ["MistralLarge5ForCausalLM"]
+        assert config["model_type"] == "mistral_large5_text"
         bindings = artifact.directory.bindings
         for role, width in (("q", 32), ("k", 96), ("v", 96)):
             ref = bindings[f"text/layers/0/attention/{role}_conv1d/weight"]["object"]

@@ -129,6 +129,8 @@ ConstructedModel construct_model(EngineOptions& options) {
             std::string(models::architecture_name(architecture)));
     }
     switch (architecture) {
+    case models::Architecture::MistralLarge5:
+        throw std::invalid_argument("MistralLarge5 Engine sessions are not available");
     case models::Architecture::Glm5Next: {
 #if NINFER_ENABLE_DISTRIBUTED
         if (options.deployment && options.deployment->ranks.size() > 1) {

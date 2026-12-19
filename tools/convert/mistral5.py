@@ -136,6 +136,7 @@ def build_model(
     resource = "resource/text/tekken.json"
     text = {k: v for k, v in cfg.items() if k not in ("vision_encoder", "mtp")}
     text["architectures"] = ["MistralLarge5ForCausalLM"]
+    text["model_type"] = "mistral_large5_text"
     model = Model(
         {"text": {"config": text, "resources": {"tekken.json": resource}}},
         resources={resource: data},

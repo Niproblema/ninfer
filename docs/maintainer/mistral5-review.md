@@ -1,0 +1,89 @@
+# Mistral Large 5 text inference review
+
+This is a development record for reviewers of `feat/mistral-5-nano` from
+`5e78d161` on [Niproblema/ninfer](https://github.com/Niproblema/ninfer).
+The target is text generation and scoring through the public C++ Engine.
+The real-weight probe is a test executable. Public generation is still pending.
+
+## Review map
+
+| Change | Decision and review focus |
+| --- | --- |
+| `1707b6d1` | Tekken V15 uses byte ranks and groups digits from the right. Prior checks matched 510 real-vocabulary comparisons. Chat formatting and tool semantics remain separate. |
+| `987224b2` | The routed branch reads the pre-mixer shortcut. The shared FFN reads the updated streams. A single stream consumes the MXFP4 banks. Host routes are read back before copying distinct experts. Check the order in `mistral5/text.cpp` and the scalar fixture in `tests/models/mistral5/text.cpp`. |
+| `6c7b1c1c`, `2ac94ec5` | Require the supported indexer position setting and FP32 logits. Reject incompatible configurations during parsing. |
+| `0e63ff10`, `f44458e9` | Allow A8 for MXFP8 uses only when dynamic block E4M3 is declared. Python tuple equality accepted JSON integer 1 as true. Require an actual boolean and test malformed declarations. Keep A16 execution pending a controlled quality comparison. |
+| `c5767ee5`, `2ac94ec5` | BF16 vocabulary weights and BF16 inputs produce FP32 scores. Selection and target log probabilities consume those scores directly. The optional CPU probe readout accumulates in FP32. Independent op tests use higher precision. Speculative paths remain outside this milestone. |
+| Architecture discovery | The converter now emits the pair `MistralLarge5ForCausalLM` and `mistral_large5_text`. Previously `model_type` was missing. Use one architecture entry independent of the checkpoint. Reconvert older artifacts. Engine startup gives an explicit unsupported-session error until the model has a session. |
+
+Keep ownership with the model for placement, the cache for upload and reader
+lifetimes, and the rank program for execution storage. Prefer extracting shared
+session behavior for Nano when integrating the Engine. Leave the existing GLM
+and Inkling sessions in place until their behavior can be tested with weights.
+This is a proposed integration boundary. No session migration has occurred.
+
+## Numerical investigation
+
+The sandbox exposed a GeForce RTX 5090 with 32,607 MiB, driver 580.178.04,
+CUDA compiler 13.0.88 and GCC 13.3. Native `delta/decode` stopped with
+`cudaErrorCallRequiresNewerDriver` at `cudaStreamGetDevice`. A separate
+`cudaMemcpyBatchAsync` probe hit the same error. Retest both on the new host.
+
+Diagnostic runs used an external, single-device test adapter that checks stream
+context ownership and expands batch copies into ordered asynchronous copies.
+The virtual GPU also warned about a host-address fallback for mapped memory.
+These runs exercise the kernels but cannot qualify native driver behavior,
+host mapping, graph behavior on the destination, or performance. Queue waits
+affect elapsed times. No driver workaround belongs in the product.
+
+At `2ac94ec5` the adapter passed 13 linear score, 244 sampling and 38 reduction
+cases with zero skips. The real artifact came from
+`mistralai/NemoChonk-Nano-95B-A7B-Preview` revision
+`8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07`. The conversion used the CPU
+`mistral5_nano` recipe. Treat external files as data and never run downloaded
+model code.
+
+### Chunked versus single-token execution
+
+Use the same 108 token IDs in both runs, resetting state, with nine resident
+banks, chunk size 64 and zero generated tokens. The local input is
+`.agent-tmp/nano/takeover/probe/line2.txt` with SHA-256
+`f7f5b468b0972a55f20c9a224e342964d41831a04918967190629b30a4346db6`.
+The original trace refers to the artifact before the naming change. Block
+numbers are zero-based mixer ordinals. Relative RMS is the L2 norm of the
+difference divided by the L2 norm of the reference over all elements.
+
+| Run | Mean next-token NLL | Final hidden relative RMS vs chunked | Largest per-token relative RMS |
+| --- | ---: | ---: | ---: |
+| Chunked 64 + 44 | 1.00089 | 0 | 0 |
+| Single-token | 1.00607 | 0.109782 | 0.805897 |
+| Single-token with chunked expert IDs and coefficients replayed | 1.00077 | 0.064132 | 0.601637 |
+
+1. The normalized input to block 0 was identical. Its first BF16 query
+   projection differed at 433 of 331,776 elements. Recomputing the dot
+   products in FP64 from the captured BF16 operands gave relative errors
+   of 0.001651244 and 0.001651242. For token 0, column 468 the FP64 dot
+   was 0.018982008 and the BF16 outputs were 0.018920898 and 0.019042969.
+   This is consistent with reductions rounding on opposite sides of a
+   BF16 midpoint. The dispatch shape changes with the token count.
+2. The first expert block, ordinal 3, changed its top-ten set on 12 of
+   108 tokens. A scratch build replayed all chunked IDs **and coefficients**
+   immediately before scheduling the single-token experts. Routing contributes
+   to divergence. This experiment cannot isolate membership from coefficients.
+3. At block 39, checkpoint layer 70, the normalized input differed by
+   0.038588 and the gated delta output by 0.472685. An independent FP64
+   recurrence fed each path's captured post-convolution Q/K/V, beta, decay
+   and gate, using the checkpoint A_log, dt_bias and gain. It applied the
+   three ordered rank-one updates, BF16 read rounding, SiLU and RMSNorm
+   specified in `include/ninfer/ops/gated_delta_product.h`. Its two outputs
+   differed by 0.472989. Each GPU output was close to its own FP64 result
+   (0.001496 and 0.001583 relative error). The large amplification is
+   reproducible from the inputs. The first and last blocks were checked,
+   leaving intermediate operators for further coverage.
+
+These are observations on one short sequence. They do not establish corpus
+quality or sparse selection beyond 2,048 positions. Keep the existing op
+criteria. Avoid forcing identical reduction order or using cross-path
+agreement as a correctness test. The scratch instrumentation and numerical
+analysis are in the local handover bundle. No tracing or route override runs
+in production.

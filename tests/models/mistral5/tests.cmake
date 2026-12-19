@@ -1,5 +1,6 @@
 ninfer_add_test(ninfer_mistral5_state_test
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/state.cpp"
+          "${PROJECT_SOURCE_DIR}/src/models/registry.cpp"
           "${PROJECT_SOURCE_DIR}/src/models/mistral5/config.cpp"
           "${PROJECT_SOURCE_DIR}/src/models/mistral5/state.cpp"
           "${PROJECT_SOURCE_DIR}/src/models/mistral5/workspace.cpp"
