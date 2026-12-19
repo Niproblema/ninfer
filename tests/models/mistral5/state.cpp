@@ -111,6 +111,12 @@ int main(int argc, char** argv) {
     bad             = fixture();
     bad["norm_eps"] = 0;
     reject(bad);
+    bad                         = fixture();
+    bad["unemb_logits_in_fp32"] = false;
+    reject(bad);
+    bad                      = fixture();
+    bad["dsa"]["match_nope"] = false;
+    reject(bad);
     bad = fixture();
     bad["dsa"].erase("fp8_indexer");
     reject(bad);

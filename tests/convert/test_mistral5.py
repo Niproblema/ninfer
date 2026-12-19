@@ -138,11 +138,21 @@ def test_text_import(tmp_path):
         assert (s == 126).all()
 
 
-def test_reject_undeclared_activation_format(tmp_path):
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("qdynamic_act", False),
+        ("qdynamic_act", 1),
+        ("qdynamic_act", None),
+        ("qscheme_act", "TENSOR"),
+        ("qformat_act", "fp8_e5m2"),
+    ],
+)
+def test_reject_undeclared_activation_format(tmp_path, key, value):
     checkpoint(tmp_path)
     params = tmp_path / "params.json"
     cfg = json.loads(params.read_text())
-    cfg["quantization"]["qdynamic_act"] = False
+    cfg["quantization"][key] = value
     params.write_text(json.dumps(cfg))
     with pytest.raises(ValueError, match="dynamic block FP8 activations"):
         main(
