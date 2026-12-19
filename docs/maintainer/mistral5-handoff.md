@@ -59,9 +59,11 @@ explicitly reconvert under a new path.
   banks, upload window, pinned staging and shared mixer and FP32 head scratch.
 - `56cd8dfc` adds a single-frame rank program, score session, offset and
   retirement tests and literal Tekken tokenization.
-- The next commit wires RTX 5090 startup and the public `Engine::score_tokens`
+- `00d80d31` wires RTX 5090 startup and the public `Engine::score_tokens`
   through the existing causal core and local executor. See the final
-  section of the peer review document for the verification status.
+  section of the peer review document for the numerical results. The five
+  real-weight jobs passed with the external test adapter. Native qualification
+  remains blocked by the driver.
   The test uses an explicit path and five jobs. The 28 GiB cap is a
   reproducible test input. Run this command on a supported driver.
 

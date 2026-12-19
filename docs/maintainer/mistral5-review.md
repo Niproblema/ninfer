@@ -409,3 +409,26 @@ where required. The binding test also checked rejection of unsupported
 startup options. The build directory recovered a truncated Ninja dependency
 log after overlapping invocations. The subsequent serial invocation rebuilt
 the affected Engine objects and linked successfully.
+
+### Real-weight results at `00d80d31`
+
+The external single-device adapter run passed all five public Engine jobs
+on `nano-text.ninfer` with GPU timing enabled, context 256, chunk 64 and
+`NINFER_VRAM_BUDGET_MIB=28672`. The virtual GPU issued its mapped-host
+address warning and queued for a slot. Native qualification remains open.
+
+| Input IDs | First target | Mean negative log probability | Last log probability |
+| ---: | ---: | ---: | ---: |
+| 6 | 1 | 4.60675136 | −0.791524708 |
+| 68 | 64 | 4.90596976 | −19.4442253 |
+| 68 | 67 | 19.4442368 | −19.4442368 |
+| 2 | 1 | 5.26842117 | −5.26842117 |
+| 6 | 1 | 4.60675136 | −0.791524708 |
+
+The six-ID input was `1 2599 9056 1398 10188 1460`. The two suffix jobs
+project different column counts. The small last-score difference is recorded
+without imposing cross-shape equality. Final counters reported five jobs,
+16 targets, zero live states and no outstanding executions. Planned buffers
+were 29,382,802,432 device bytes and 29,091,908,612 host bytes. Expert
+upload traffic totaled 11,273,699,328 bytes across these jobs. These are
+allocation and traffic counters. Peak VRAM and throughput remain unmeasured.
