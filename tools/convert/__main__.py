@@ -17,6 +17,7 @@ from .methods import SOURCE_CACHE_BYTES
 from .pipeline import convert
 from .proposal import DEFAULT_RANKING, add_official_proposal
 from .glm5next import build_model as build_glm5next
+from .mistral5 import build_model as build_mistral5
 from .inkling2 import build_model as build_inkling2
 from .qwen3_5 import build_model as build_qwen3_5
 from .qwen4 import (
@@ -191,7 +192,12 @@ def main(argv=None):
             parser.error("provide only one chat_template.jinja override")
         overrides["chat_template.jinja"] = args.chat_template
     with ExitStack() as stack:
-        base = stack.enter_context(SafetensorsSource(args.model))
+        path = args.model
+        index = "consolidated.safetensors.index.json"
+        if path.is_dir() and (path / "params.json").is_file() and (path / index).is_file():
+            if not (path / "config.json").is_file():
+                path = path / index
+        base = stack.enter_context(SafetensorsSource(path))
         sources = SourceInputs(base, paths, stack)
         companions = {
             key: sources[key] for key in ("dflash", "dflash2") if key in components
@@ -207,6 +213,12 @@ def main(argv=None):
                     )
                 companions["dspark"] = stack.enter_context(SafetensorsSource(mtp_path))
         architectures = base.config.get("architectures", [])
+        if path.name == index and not architectures and (base.root / "params.json").is_file():
+            params = json.loads((base.root / "params.json").read_text())
+            if "hybrid_layer_pattern" in params and "gdp" in params and "dsa" in params:
+                architectures = ["MistralLarge5ForCausalLM"]
+        if architectures == ["MistralLarge5ForCausalLM"] and args.proposal:
+            raise ValueError("Mistral 5 Nano does not support proposal conversion")
         if "ngram_table" in components:
             if components != ("ngram_table",):
                 raise ValueError(
@@ -231,6 +243,7 @@ def main(argv=None):
             model = ngram_adapters[architectures[0]](base)
         else:
             adapters = {
+                "MistralLarge5ForCausalLM": build_mistral5,
                 "Glm5NextForCausalLM": build_glm5next,
                 "Glm5NextForConditionalGeneration": build_glm5next,
                 "Inkling2ForCausalLM": build_inkling2,

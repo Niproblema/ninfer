@@ -958,7 +958,32 @@ def inkling2(model, recipe, sources):
                 recipe.use(name, input_name, activation_policy=policy)
 
 
+def mistral5_nano(model, recipe, sources):
+    """Preserve routed MXFP4 planes and use the checkpoint's MXFP8 calibration."""
+    if model.config.get("architectures") != ["MistralLarge5ForCausalLM"]:
+        raise ValueError("mistral5_nano requires a Mistral 5 text checkpoint")
+    for name, parameter in model.parameters.items():
+        fmt = parameter.source.encoding()
+        if fmt == "mxfp8":
+            recipe.assign(
+                name, format=fmt, method=import_encoded, activation_policy="AllowA8"
+            )
+        elif fmt == "mxfp4":
+            _, n, k = parameter.shape
+            width = n * k
+            recipe.parent(
+                [
+                    (name, i * width, (i + 1) * width, matrix)
+                    for i, matrix in enumerate(parameter.source.matrix_sources)
+                ],
+                shape=parameter.shape,
+                format=fmt,
+                method=import_encoded,
+            )
+
+
 RECIPES = {
+    "mistral5_nano": mistral5_nano,
     "glm5next": glm5next,
     "glm5next_fp4_local": glm5next_fp4_local,
     "inkling2": inkling2,

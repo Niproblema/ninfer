@@ -170,3 +170,28 @@ def gather_source(source: LogicalSource, indices: torch.Tensor) -> LogicalSource
     if not ids or min(ids) < 0 or max(ids) >= source.shape[0]:
         raise ValueError("gather indices are outside source rows")
     return select_rows(source, tuple((row, row + 1) for row in ids))
+
+
+def bank_source(sources, shape):
+    width = prod(shape[1:])
+
+    def read(begin, end):
+        parts = []
+        while begin < end:
+            expert, local = divmod(begin, width)
+            stop = min(end, (expert + 1) * width)
+            parts.append(sources[expert].values(local, local + stop - begin))
+            begin = stop
+        return (
+            parts[0]
+            if len(parts) == 1
+            else torch.cat(parts) if parts else sources[0].values(0, 0)
+        )
+
+    return LogicalSource(
+        shape,
+        f"bank({sources[0].label}, {len(sources)} experts)",
+        read,
+        encoded_format=sources[0].encoded_format,
+        matrix_sources=tuple(sources),
+    )
