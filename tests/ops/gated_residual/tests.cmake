@@ -15,3 +15,7 @@ ninfer_add_op_test(ninfer_gated_residual_test
           "${CMAKE_CURRENT_LIST_DIR}/mix/fp8/oracle.cpp"
           "${CMAKE_CURRENT_LIST_DIR}/mix/fp8/cases.cpp"
   LIBRARIES ninfer_ops)
+
+ninfer_add_op_test(ninfer_wide_residual_test
+  SOURCES "${CMAKE_CURRENT_LIST_DIR}/wide.cpp"
+  LIBRARIES ninfer_wide_residual ninfer_core)
