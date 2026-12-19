@@ -59,7 +59,7 @@ struct BpeMergeEntry {
     int result        = -1;
 };
 
-enum class BpeSplit : std::uint8_t { LetterMarkDigit1, LetterDigit3, O200k };
+enum class BpeSplit : std::uint8_t { LetterMarkDigit1, LetterDigit3, O200k, TekkenV15 };
 
 struct BpePipeline {
     bool normalize_nfc = false;
@@ -150,6 +150,7 @@ struct BoundaryEncodedText {
 class Tokenizer {
 public:
     explicit Tokenizer(TokenizerResources resources);
+    [[nodiscard]] static Tokenizer from_tekken(std::string_view json);
 
     std::vector<int> encode(std::string_view text, EncodeOptions options = {}) const;
     // Literal spans suppress added-token recognition without splitting normalization/BPE runs.
@@ -169,6 +170,7 @@ public:
     [[nodiscard]] bool has_exact_token_domain(std::size_t size) const noexcept;
 
 private:
+    Tokenizer() = default;
     std::vector<std::string> decoded_token_bytes_;
     std::vector<bool> valid_token_ids_;
     std::vector<bool> special_token_ids_;

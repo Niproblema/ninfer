@@ -12,3 +12,7 @@ target_link_libraries(ninfer_tokenizer_probe PRIVATE ninfer_text ninfer::json)
 add_test(NAME ninfer_tokenizer_oracle_test
   COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_LIST_DIR}/tokenizer_oracle.py"
           --probe $<TARGET_FILE:ninfer_tokenizer_probe>)
+
+add_test(NAME ninfer_tekken_test
+  COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_LIST_DIR}/tekken.py"
+          $<TARGET_FILE:ninfer_tokenizer_probe>)

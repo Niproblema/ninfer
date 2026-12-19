@@ -639,7 +639,8 @@ std::size_t match_o200k_upper_word_body(std::string_view text, std::size_t start
     return end;
 }
 
-std::size_t word_end_o200k(std::string_view text, std::size_t begin) {
+std::size_t word_end_o200k(std::string_view text, std::size_t begin, bool tekken,
+                           std::size_t& number_end) {
     const uni::CodepointSpan first = input_codepoint_at(text, begin);
     const std::size_t after_first  = begin + first.length;
     const std::int32_t cp          = first.value;
@@ -649,28 +650,40 @@ std::size_t word_end_o200k(std::string_view text, std::size_t begin) {
     // [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|...)?
     if (is_prefix) {
         if (const std::size_t body = match_o200k_lower_word_body(text, after_first)) {
-            return match_contraction_end(text, body);
+            return tekken ? body : match_contraction_end(text, body);
         }
     }
     if (const std::size_t body = match_o200k_lower_word_body(text, begin)) {
-        return match_contraction_end(text, body);
+        return tekken ? body : match_contraction_end(text, body);
     }
 
     // Branch 2:
     // [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|...)?
     if (is_prefix) {
         if (const std::size_t body = match_o200k_upper_word_body(text, after_first)) {
-            return match_contraction_end(text, body);
+            return tekken ? body : match_contraction_end(text, body);
         }
     }
     if (const std::size_t body = match_o200k_upper_word_body(text, begin)) {
-        return match_contraction_end(text, body);
+        return tekken ? body : match_contraction_end(text, body);
     }
 
-    // Branch 3: \p{N}{1,3}
+    // Tekken groups numbers in threes from the right. Scan each run once.
     if (uni::is_number(cp)) {
+        int width = 3;
+        if (tekken && begin >= number_end) {
+            number_end = after_first;
+            std::size_t count = 1;
+            while (number_end < text.size()) {
+                const auto next = input_codepoint_at(text, number_end);
+                if (!uni::is_number(next.value)) break;
+                number_end += next.length;
+                ++count;
+            }
+            width = 1 + (count - 1) % 3;
+        }
         std::size_t end = after_first;
-        for (int count = 1; count < 3 && end < text.size(); ++count) {
+        for (int count = 1; count < width && end < text.size(); ++count) {
             const auto value = input_codepoint_at(text, end);
             if (!uni::is_number(value.value)) break;
             end += value.length;
@@ -721,14 +734,16 @@ std::size_t word_end_o200k(std::string_view text, std::size_t begin) {
     return after_first;
 }
 
-std::size_t next_word_end(BpeSplit split, std::string_view text, std::size_t begin) {
+std::size_t next_word_end(BpeSplit split, std::string_view text, std::size_t begin,
+                          std::size_t& number_end) {
     switch (split) {
     case BpeSplit::LetterMarkDigit1:
         return word_end<BpeSplit::LetterMarkDigit1>(text, begin);
     case BpeSplit::LetterDigit3:
         return word_end<BpeSplit::LetterDigit3>(text, begin);
     case BpeSplit::O200k:
-        return word_end_o200k(text, begin);
+    case BpeSplit::TekkenV15:
+        return word_end_o200k(text, begin, split == BpeSplit::TekkenV15, number_end);
     }
     return begin + 1;
 }
@@ -793,8 +808,9 @@ bool append_normalized_bpe_ids(std::vector<int>& ids, std::string_view normalize
     if (normalized.empty()) { return true; }
     if (ids.size() == max_tokens) { return false; }
 
+    std::size_t number_end = 0;
     for (std::size_t begin = 0; begin < normalized.size();) {
-        const std::size_t end = next_word_end(pipeline.split, normalized, begin);
+        const std::size_t end = next_word_end(pipeline.split, normalized, begin, number_end);
         const std::string_view word(normalized.data() + begin, end - begin);
         if (pipeline.ignore_merges) {
             if (const auto found = whole_tokens.find(word); found != whole_tokens.end()) {
@@ -829,15 +845,25 @@ bool append_normalized_bpe_ids(std::vector<int>& ids, std::string_view normalize
             if (left < 0 || !nodes[static_cast<std::size_t>(left)].live) { return; }
             const int right = nodes[static_cast<std::size_t>(left)].next;
             if (right < 0) { return; }
-            const BpeMergeEntry* rule =
-                merge_rules.find(merge_pair_key(nodes[static_cast<std::size_t>(left)].symbol,
-                                                nodes[static_cast<std::size_t>(right)].symbol));
-            if (rule == nullptr) { return; }
+            int rank, result;
+            if (pipeline.split == BpeSplit::TekkenV15) {
+                // Node indices remain the leftmost byte of each live symbol.
+                const auto pair  = word.substr(left, nodes[right].end - left);
+                const auto token = whole_tokens.find(pair);
+                if (token == whole_tokens.end()) return;
+                rank = result = token->second;
+            } else {
+                const auto* rule =
+                    merge_rules.find(merge_pair_key(nodes[left].symbol, nodes[right].symbol));
+                if (!rule) return;
+                rank   = rule->rank;
+                result = rule->result;
+            }
             queue.push_back(BpeCandidate{
-                .rank             = rule->rank,
+                .rank             = rank,
                 .left             = left,
                 .right            = right,
-                .result           = rule->result,
+                .result           = result,
                 .left_generation  = nodes[static_cast<std::size_t>(left)].generation,
                 .right_generation = nodes[static_cast<std::size_t>(right)].generation,
             });

@@ -47,11 +47,15 @@ Json run(const ninfer::text::Tokenizer& tokenizer, const Json& input) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) throw std::invalid_argument("usage: tokenizer_probe RESOURCE_DIR");
+        const bool tekken = argc == 3 && std::string_view(argv[2]) == "--tekken";
+        if (argc != 2 && !tekken)
+            throw std::invalid_argument("usage: tokenizer_probe RESOURCE_DIR [--tekken]");
         const std::filesystem::path root(argv[1]);
-        const auto source = read(root / "tokenizer.json");
-        const auto config = read(root / "tokenizer_config.json");
-        const ninfer::text::Tokenizer tokenizer({source, config});
+        using ninfer::text::Tokenizer;
+        const auto tokenizer =
+            tekken
+                ? Tokenizer::from_tekken(read(root / "tekken.json"))
+                : Tokenizer({read(root / "tokenizer.json"), read(root / "tokenizer_config.json")});
         for (std::string line; std::getline(std::cin, line);) {
             try {
                 std::cout << run(tokenizer, Json::parse(line)).dump() << '\n';
